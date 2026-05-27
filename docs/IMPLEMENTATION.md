@@ -41,14 +41,22 @@ pbi-agent/
 │   └── pbi_agent/
 │       ├── __init__.py
 │       ├── config.py               # TOML loader, precedence chain (DESIGN §4)
-│       ├── models.py               # pydantic schemas: Draft, FieldError, etc.
+│       ├── models.py               # pydantic schemas: Draft, FieldError, LinterFinding, etc.
 │       ├── errors.py               # exception hierarchy (§9)
 │       ├── core.py                 # public functions: draft(), submit(), search()
 │       ├── input_parser.py         # freeform dir → text + attachments (DESIGN §5.3)
 │       ├── extractor.py            # LLM-based field extraction
-│       ├── validator.py            # rules from DESIGN §7
+│       ├── linter.py               # deterministic deny-list (DESIGN §7.1)
+│       ├── validator.py            # field rules (DESIGN §7.2–7.4)
 │       ├── dup_detector.py         # lexical + semantic stages (DESIGN §9.1)
 │       ├── novelty_judge.py        # LLM call deciding new-info (DESIGN §9.3)
+│       ├── telemetry.py            # per-invocation JSONL recorder (DESIGN §11.2)
+│       ├── prompts/                # versioned LLM prompts (DESIGN §3.4)
+│       │   ├── __init__.py         # loader: load_prompt(name) -> str
+│       │   ├── extract.md
+│       │   ├── extract_retry.md    # variant injected with linter/validator feedback
+│       │   ├── description_quality.md
+│       │   └── novelty_judge.md
 │       ├── embeddings/
 │       │   ├── base.py             # EmbeddingProvider Protocol
 │       │   ├── local.py            # sentence-transformers
@@ -187,10 +195,12 @@ If any hook fails, the commit is blocked.
 
 ```
 ADO_PAT=
+ANTHROPIC_API_KEY=
 VOYAGE_API_KEY=
 OPENAI_API_KEY=
 MCP_AUTH_TOKEN=
 PBI_AGENT_LOG_LEVEL=INFO
+PBI_AGENT_TELEMETRY_PATH=
 ```
 
 Developers copy this to `.env` (gitignored) and fill in real values. The `.env` file is loaded automatically in dev via `python-dotenv` *only when the file exists*. Production code paths never auto-load `.env`.
@@ -201,8 +211,10 @@ Developers copy this to `.env` (gitignored) and fill in real values. The `.env` 
 
 - Config file exists and parses
 - `ADO_PAT` is set and authenticates against the configured project
+- `ANTHROPIC_API_KEY` is set (or whatever env var `[llm].api_key_env_var` names)
 - Configured `area_path` and `iteration_path` resolve in ADO
 - Embedding model is available (downloads on first run if local)
+- Telemetry path (if enabled) is writable; the check appends a single `stage: "check"` record and confirms the file grew
 
 A new contributor's onboarding is complete when this command exits zero.
 
@@ -226,43 +238,51 @@ Eight vertical slices. Each produces a runnable agent.
 
 ### Phase 1 — ADO read-only
 
-**Modules touched**: `ado/client.py`, `ado/wiql.py`, `ado/workitems.py`, `errors.py`
+**Modules touched**: `ado/client.py`, `ado/wiql.py`, `ado/workitems.py`, `errors.py`, `telemetry.py`
 
-**Deliverable**: authenticated ADO client capable of running WIQL queries, fetching work items, and validating area/iteration paths.
+**Deliverable**: authenticated ADO client capable of running WIQL queries, fetching work items, and validating area/iteration paths. Telemetry recorder writes a JSONL record for every ADO call.
 
-**Reference**: DESIGN §10.1–10.4
+**Reference**: DESIGN §10.1–10.4, §11.2
 
 **Definition of done**:
 - `uv run pbi-report --check` confirms ADO connectivity, area/iteration paths exist, parent (if configured) is a `Feature`
 - 401/403/404 surface as typed exceptions, not raw HTTP errors
+- Every ADO call appears as a `stage: "check"` or similar record in the per-invocation telemetry JSONL (see §8.5)
 - Integration tests pass against mocked ADO (`respx`)
 
 ### Phase 2 — Minimal create
 
-**Modules touched**: `input_parser.py` (single-file path only), `extractor.py`, `validator.py` (existence-only), `core.py` (`submit` skeleton), `ado/workitems.py` (create)
+**Modules touched**: `input_parser.py` (single-file path only), `extractor.py`, `prompts/extract.md`, `prompts/__init__.py` (loader), `validator.py` (existence-only), `core.py` (`submit` skeleton), `ado/workitems.py` (create)
 
 **Deliverable**: a single-file markdown input becomes a real PBI in ADO when all fields are extractable.
 
-**Reference**: DESIGN §5.3 (single-file case), §10.5
+**Reference**: DESIGN §3.4 (prompt management), §5.3 (single-file case), §10.5
 
 **Definition of done**:
-- `uv run pbi-report ./tests/fixtures/sample.md` creates a real PBI in a test project
+- `uv run pbi-report ./tests/fixtures/sample.md` creates a real PBI in a test project (the test project is the one configured in `pbi-agent.toml` — pointing at a non-production ADO project is the developer's responsibility, not a code switch)
 - The created PBI has correct title (with prepend applied), description, area, iteration, parent link
 - No validation or duplicate detection yet — failing extraction errors loudly
+- Extractor prompt lives in `prompts/extract.md`, not as an inline string in `extractor.py`; loader (`load_prompt("extract")`) returns the file contents
+- Extractor uses `claude-opus-4-7` (from `[llm].extractor_model` in config) — the heaviest LLM task in the agent gets the strongest model
+- Telemetry records a `stage: "extract"` entry with `llm_model`, `tokens_in`, `tokens_out`, `usd_cost`
 
-### Phase 3 — Strict validation loop
+### Phase 3 — Output linter + strict validation loop
 
-**Modules touched**: `validator.py` (full rules), `extractor.py` (description quality check), `cli.py` (interactive prompt loop), `core.py` (`draft` returning DraftResponse)
+**Modules touched**: `linter.py` (new — deterministic deny-list), `validator.py` (full field rules), `extractor.py` (description quality check, re-extraction with feedback), `prompts/extract_retry.md`, `prompts/description_quality.md`, `cli.py` (interactive prompt loop), `core.py` (`draft` returning DraftResponse)
 
-**Deliverable**: missing fields trigger prompts; LLM judges description quality.
+**Deliverable**: extractor output passes through the linter before the validator runs; missing or low-quality fields trigger user prompts; LLM judges description quality.
 
-**Reference**: DESIGN §7, §8.2
+**Reference**: DESIGN §7.1 (linter), §7.2–7.4 (validator), §8.2
 
 **Definition of done**:
+- Linter rejects extractor output containing literal placeholders (`[Prepend]`), model apologies, bare `TODO`/`FIXME`, empty required fields, prompt-leakage markers, duplicated criteria, or replacement glyphs
+- On linter or validator rejection, extractor re-runs with findings injected via `prompts/extract_retry.md`; capped at `[retry].extraction_max_attempts = 2` total attempts (1 initial + 1 retry), shared across linter and validator. On exhaustion, findings surface to the user and the agent stops without contacting ADO
 - CLI loops on missing fields until ready, then submits
 - Warnings surface but don't block
-- LLM description-quality check is a single call returning the structured judgment from DESIGN §7.1
+- LLM description-quality check is a single call returning the structured judgment from DESIGN §7.3, using `claude-sonnet-4-6` (from `[llm].description_quality_model`)
 - `--non-interactive` exits non-zero with the structured error JSON
+- Strict mode is always on — there is no `--non-strict` flag and no config toggle to disable validation
+- Telemetry records `stage: "lint"`, `stage: "validate"`, and `stage: "description_quality"` entries, each with `outcome` and `attempt`
 
 ### Phase 4 — Freeform dir + attachments
 
@@ -295,7 +315,7 @@ Eight vertical slices. Each produces a runnable agent.
 
 ### Phase 6 — Novelty judge + append flow
 
-**Modules touched**: `novelty_judge.py`, `ado/workitems.py` (PATCH for System.History), `core.py` (full submit flow)
+**Modules touched**: `novelty_judge.py`, `prompts/novelty_judge.md`, `ado/workitems.py` (PATCH for System.History), `core.py` (full submit flow)
 
 **Deliverable**: strong matches result in either appending to Discussion or no-op, per the novelty judge.
 
@@ -304,8 +324,11 @@ Eight vertical slices. Each produces a runnable agent.
 **Definition of done**:
 - Re-submitting an existing issue with new info results in `appended_to_existing`
 - Re-submitting with no new info results in `no_action_existing_covers_it`
+- Novelty judge prompt lives in `prompts/novelty_judge.md`
+- Novelty judge uses `claude-sonnet-4-6` (from `[llm].novelty_judge_model`) — small structured judgment, no need for Opus
 - Novelty judge failure (LLM error) defaults to *create new* and logs the failure (DESIGN §12)
 - Cloud embedding providers (voyage, openai) implemented and selectable via config
+- Telemetry records `stage: "novelty_judge"`, `stage: "append"`, and `stage: "create"` with full token/cost accounting
 
 ### Phase 7 — MCP server
 
@@ -403,6 +426,44 @@ Stderr is the only safe channel that works in both modes.
 ### 8.4 Format
 
 `%(asctime)s %(levelname)s %(name)s: %(message)s`. Plain text. If structured logs are needed later, swap to `structlog`. Not in v1.
+
+### 8.5 Per-invocation telemetry
+
+Distinct from human-readable logging (§8.1–8.4), the agent writes a structured per-invocation telemetry trace to a JSONL file. Logs are for humans tailing a console; telemetry is for `jq`, dashboards, and answering "how much did this cost / why was it slow" after the fact.
+
+**Module**: `pbi_agent/telemetry.py`. Single class `TelemetryRecorder` instantiated once per invocation. Records via `recorder.record(stage, ...)` which appends one JSON object per line to the configured file. Atomic-append safe via stdlib `open(path, "a")` with the file flushed after each write.
+
+**File location**: `~/.local/state/pbi-agent/telemetry/<YYYY-MM>.jsonl` by default (one file per month, simple rotation). Overridable via `PBI_AGENT_TELEMETRY_PATH` env var or `[telemetry].path` in config. Setting either to empty string disables telemetry entirely.
+
+**Record schema** (one JSON object per line, matching DESIGN §11.2):
+
+```json
+{
+  "invocation_id": "0193f4a2-3c8e-7b21-9a55-0c5d4f8e3b21",
+  "stage": "extract",
+  "ts_start": "2026-05-27T14:23:01.123Z",
+  "ts_end":   "2026-05-27T14:23:03.481Z",
+  "duration_ms": 2358,
+  "outcome": "ok",
+  "attempt": 1,
+  "llm_model": "claude-opus-4-7",
+  "tokens_in": 1842,
+  "tokens_out": 391,
+  "usd_cost": 0.0432,
+  "embedding_count": null,
+  "embedding_model": null,
+  "ado_status": null,
+  "error_class": null
+}
+```
+
+Fields not applicable to a stage are explicitly `null` rather than omitted, so downstream tooling can rely on the schema.
+
+**Privacy invariant**: telemetry never contains extracted text, draft contents, attachment names, PBI titles, descriptions, work-item field values, or any string that could carry product or customer information. The recorder API enforces this by *not accepting* such fields — there is no `record(text=...)` overload. A leaked telemetry file must not be a confidentiality incident.
+
+**Cost computation**: a small per-model cost table lives in `telemetry.py` (input price / output price per million tokens). The table must be seeded on day one with `claude-opus-4-7` and `claude-sonnet-4-6` (the two models the agent uses by default per DESIGN §4.2's `[llm]` block). Look up current pricing at the Anthropic pricing page at implementation time; the table is reviewed on each pricing change. If a model isn't in the table, `usd_cost` is recorded as `null` and a warning is logged once per invocation.
+
+**Coverage**: every stage listed in DESIGN §11.2 emits exactly one record per attempt. Retries produce additional records with incrementing `attempt`. A `failed` outcome still emits a record (this is precisely when telemetry is most useful).
 
 ---
 
@@ -563,6 +624,14 @@ Both modes back onto the same `core.py` functions. The transport adapter is the 
 | Smoke tests gated behind env var | Real ADO calls are slow and have side effects; never run by default |
 | Coverage targets vary by module | Pure logic gets 80%; glue code gets 60%; embedded third-party libs get 50%. Strict uniform targets create incentive to test the wrong things |
 | Eight vertical phases | Each produces a runnable agent; alternative (horizontal layers) would mean weeks before first useful run |
+| Prompts as `.md` files under `src/pbi_agent/prompts/` | Matches DESIGN §3.4; reviewable in PRs; loader is a one-function module; no template engine needed in v1 (plain string read) |
+| Telemetry JSONL via stdlib only (`json` + `open`) | Same logic as keeping `logging` stdlib — one less dependency. JSONL is grep-/jq-friendly. Append-mode writes are atomic for short records on POSIX and Windows |
+| Monthly-rolled telemetry file rather than per-invocation | Per-invocation files create thousands of tiny files; monthly is cheap to grep and easy to archive |
+| Cost table maintained in `telemetry.py` | One place to update on Anthropic pricing changes; missing models degrade gracefully to `usd_cost: null` rather than failing the run |
+| Linter in `linter.py` separate from `validator.py` | Different concerns (deterministic deny-list vs. field-rule validation including LLM judgment); different failure handling (linter triggers re-extraction, validator triggers user prompt); separating keeps both modules small |
+| `[llm]` block in TOML rather than hard-coded model names | Models change faster than the rest of the design; per-stage config lets the heavy extractor stay on Opus while small judgments run on Sonnet, and the whole table moves together when Anthropic ships a new generation |
+| Retry budget exposed as `[retry].extraction_max_attempts` | Default of 2 matches the design decision but having it in config means a deployment can dial it up briefly while tuning a new prompt without a code change |
+| Phase 2 points at a user-provided test ADO project (not a mock) | The user has a real test project available; using it earns confidence in the ADO integration before Phase 3's validator complexity lands on top. Mocks still cover regression in integration tests |
 
 ---
 

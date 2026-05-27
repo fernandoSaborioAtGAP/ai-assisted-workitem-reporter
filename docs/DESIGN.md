@@ -64,10 +64,12 @@ The agent takes a freeform description of a software issue — provided via chat
          │  ─ config loader   │
          │  ─ input parser    │
          │  ─ field extractor │  (LLM)
+         │  ─ output linter   │  (deterministic)
          │  ─ validator       │
          │  ─ dup detector    │  (lexical + semantic)
          │  ─ novelty judge   │  (LLM)
          │  ─ ADO client      │
+         │  ─ telemetry       │  (side channel, JSONL)
          └─────────┬──────────┘
                    ▼
        ┌───────────┼───────────┐
@@ -94,6 +96,17 @@ The core library is the single source of truth for all business logic. The MCP s
 | `pydantic` | Data model validation |
 
 Concrete versions are decided at implementation time and recorded in the implementation plan.
+
+### 3.4 Prompt management
+
+All LLM prompts — field extraction, description-quality check, novelty judge, and any future LLM calls — live as standalone `.md` files in a versioned `prompts/` directory rather than as inline Python strings. Each prompt file has:
+
+- A short header noting which call site uses it and what structured output the call expects back.
+- The full prompt body, including the JSON schema of the expected response.
+
+Rationale: prompts are reviewable in code review, swappable per environment (e.g. an experimental variant during threshold tuning), and editable without code changes. Inline prompts in Python source make all of those harder, and create a temptation to add no-context `+` string concatenation that's easy to break.
+
+The implementation plan specifies the file layout and loader.
 
 ---
 
@@ -138,6 +151,19 @@ max_candidates         = 50
 provider        = "local"             # "local" | "voyage" | "openai"
 model           = "all-MiniLM-L6-v2"  # model identifier specific to provider
 api_key_env_var = ""                  # required only for cloud providers
+
+[llm]
+extractor_model           = "claude-opus-4-7"     # heavy field extraction from freeform input
+description_quality_model = "claude-sonnet-4-6"   # small structured judgment on description completeness
+novelty_judge_model       = "claude-sonnet-4-6"   # small structured judgment on whether new info exists
+api_key_env_var           = "ANTHROPIC_API_KEY"
+
+[retry]
+extraction_max_attempts = 2           # 1 initial + 1 re-extraction with feedback; shared by linter and validator
+
+[telemetry]
+path = ""                             # empty = use default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl); explicit path overrides
+enabled = true                        # false disables telemetry recording entirely
 ```
 
 ### 4.3 Precedence
@@ -217,9 +243,48 @@ For **batch mode** (`--batch`), every immediate subdirectory is treated as its o
 
 ---
 
-## 7. Validation Rules
+## 7. Output Linting & Validation
 
-The validator runs after field extraction and before submission. Each field has a check; failures produce structured errors the caller surfaces to the user.
+Two sequential checks run between field extraction and submission: the **output linter** (§7.1) catches LLM artefacts and obvious garbage in the extracted draft before semantic validation runs; the **validator** (§7.2–7.4) then enforces field-level rules.
+
+### 7.1 Output linter
+
+A pre-validation pass that scans the LLM's extracted output for known failure modes and rejects them before they reach the validator. The linter exists because LLM extractors occasionally produce text that *looks* well-formed to a field-rule validator but is obvious garbage to a human reviewer — and the field validator wastes its (more expensive, sometimes LLM-backed) work asking semantic questions about content that should have been thrown out on sight.
+
+Rules are a deterministic deny-list. A linter failure means the draft is rejected and the agent re-extracts with the findings injected as feedback:
+
+| Rule | Example trigger | Field(s) checked |
+|---|---|---|
+| No literal placeholder strings | Title contains `[Prepend]` instead of the configured prepend value | title |
+| No model apologies / refusals | "I cannot complete this request" / "As an AI…" / "I don't have enough information…" | description, acceptance_criteria, title |
+| No bare `TODO` / `FIXME` / `XXX` placeholders | An acceptance criterion is literally `- TODO` | acceptance_criteria, description |
+| No empty or whitespace-only required fields after extraction | Description is `\n  \n` | title, description, acceptance_criteria |
+| No prompt-leakage markers | Output contains `</prompt>`, `JSON schema:`, `Here is the JSON:`, code fences around the entire output | all |
+| No duplicated criteria | Two byte-identical bullets in `acceptance_criteria` | acceptance_criteria |
+| No control characters or replacement glyphs | Output contains `\ufffd`, raw `\x00`, etc. | all |
+
+The linter's output shape mirrors the validator's:
+
+```python
+@dataclass
+class LinterFinding:
+    field: str
+    rule: str             # which deny-list rule triggered
+    snippet: str          # short excerpt of the offending content
+
+@dataclass
+class LinterResult:
+    ok: bool
+    findings: list[LinterFinding]
+```
+
+When `ok == False`, the agent re-runs the extractor with the linter findings folded into the prompt as feedback (the extractor is told *what* was wrong, not just *that* something was wrong). Re-extraction is capped at the budget configured under `[retry].extraction_max_attempts` (default: 2 total attempts — one initial extraction plus one retry). This budget is shared with the validator (§7.4): a linter rejection followed by a validator rejection on the retry exhausts the budget. On exhaustion the agent surfaces the findings to the user and stops without contacting ADO.
+
+The linter is deterministic — no LLM call, no embeddings — and the rules are tuned to be high-precision (rejects only obvious problems) so the cost of a re-extraction round-trip is paid only when justified. If a rule starts producing false positives in practice, it is tightened or removed; tightening rules is preferred over loosening the linter as a whole.
+
+### 7.2 Field validation rules
+
+Each field has a check; failures produce structured errors the caller surfaces to the user.
 
 | Field | Check | Prompt on failure |
 |---|---|---|
@@ -231,7 +296,7 @@ The validator runs after field extraction and before submission. Each field has 
 | `parent_id` | If provided: must be a valid work item in the project of type `Feature` | "Parent `#N` is type `Task`, not `Feature`. Provide a Feature ID or omit." |
 | `tags` | Optional; if provided, each is alphanumeric + spaces, ≤ 40 chars | "Tag `X` is too long or has invalid characters." |
 
-### 7.1 Description quality check
+### 7.3 Description quality check
 
 The description-quality check is an LLM call, not a deterministic heuristic. The LLM receives the extracted description and returns a structured judgment:
 
@@ -247,7 +312,7 @@ The description-quality check is an LLM call, not a deterministic heuristic. The
 
 If any required aspect is missing, the validator emits an error using `suggested_prompt`.
 
-### 7.2 Validator output shape
+### 7.4 Validator output shape
 
 ```python
 @dataclass
@@ -264,6 +329,10 @@ class ValidationResult:
 ```
 
 Strict mode means `ok == False` if any `errors` exist; the agent loops back to ask for fixes. Warnings do not block submission.
+
+**Strict mode is always on.** There is no configuration toggle to disable it. The v1 design treats "submit anyway" as out of scope; if the validator can't be satisfied, the answer is always to ask the user for more information, not to relax the rules.
+
+When validation fails on an LLM-judged check (e.g. description quality, §7.3), the agent first attempts re-extraction with the validator's findings injected into the extractor prompt — using the same retry budget shared with the linter (§7.1). User-facing prompts are emitted only after the retry budget is exhausted. Field rules that depend on user input (e.g. missing `area_path` in config) skip re-extraction and prompt the user immediately.
 
 ---
 
@@ -605,6 +674,29 @@ Batch processed 5 items:
 
 In `--json` batch mode, the output is an array of per-item SubmitResponse objects (or error objects).
 
+### 11.2 Per-invocation telemetry
+
+Distinct from the user-facing report above, every invocation also writes an append-only JSONL telemetry record summarising what happened internally. Telemetry is for the operator, not the requester — it answers questions like "why did this batch run cost $4?", "which stage is slowest?", and "which LLM models are we actually using in production?".
+
+One JSON record per stage per invocation. Each record carries:
+
+- `invocation_id` — UUID generated at the top of every CLI / MCP call; the same value across all records belonging to one invocation
+- `stage` — one of `extract`, `lint`, `validate`, `description_quality`, `dup_search_lexical`, `dup_search_embed`, `novelty_judge`, `attachment_upload`, `create`, `append`
+- `ts_start`, `ts_end` — ISO-8601 timestamps
+- `duration_ms` — derived
+- `outcome` — `ok` | `retry` | `failed` | `skipped`
+- `attempt` — 1-based retry counter for this stage within this invocation
+- `llm_model` — model identifier, when the stage made an LLM call
+- `tokens_in`, `tokens_out` — when applicable
+- `usd_cost` — when applicable (computed from a per-model cost table)
+- `embedding_count`, `embedding_model` — for the dup-search embed stage
+- `ado_status` — HTTP status code, for ADO-touching stages
+- `error_class` — short error class name, when `outcome == failed`
+
+Telemetry is purely numeric and structural. It never includes extracted text, draft contents, attachment names, PBI titles, or any field that may carry product or customer information. The same privacy rule that applies to logs applies to telemetry: a leaked telemetry file must not be a confidentiality incident.
+
+Storage location, rotation, and the precise schema are specified in the implementation plan.
+
 ---
 
 ## 12. Edge Cases
@@ -637,6 +729,12 @@ Key decisions made during design, with rationale:
 | No persistent embedding cache in v1 | Simpler; performance is acceptable for typical PBI volumes; designed-in upgrade path documented |
 | Freeform directory parsing | Reduces friction; users don't need to remember magic filenames |
 | Title prepend configurable | Generalizes the tool beyond a single project's conventions |
+| Externalised prompts (`.md` files, not inline strings) | Reviewable in code review, swappable per environment, editable without code changes; matches the pattern used by sibling agents (AutoFixer, TechDebtOrch) |
+| Deterministic output linter before validation | Cheap, high-precision deny-list catches obvious LLM artefacts (placeholders, apologies, prompt leakage) before the more expensive semantic validator runs; re-extraction is cheaper than asking a confused user a confused question |
+| Per-invocation telemetry JSONL alongside user-facing report | Operator-side observability is structurally different from the user's "what happened to my PBI?" report; separating them keeps both clean and lets telemetry stay machine-readable forever |
+| Strict mode always on, no toggle | The whole point of strict validation is to keep low-quality PBIs out of the backlog; a "submit anyway" flag would defeat that on the first impatient afternoon. If the constraint is wrong, fix the rules, don't add an escape hatch |
+| Retry budget of 2 attempts (1 initial + 1 retry), shared by linter and validator | Bails fast on persistent extractor confusion; one retry with structured feedback is enough to recover from the LLM's transient mistakes without spending an unbounded amount on a request the user can answer in a sentence |
+| Opus 4.7 for extraction, Sonnet 4.6 for judgment calls | Field extraction from messy multi-file input is the hardest LLM task in this agent and benefits most from the strongest model; description-quality and novelty-judge calls are small structured judgments where Sonnet is more than enough |
 
 ---
 
