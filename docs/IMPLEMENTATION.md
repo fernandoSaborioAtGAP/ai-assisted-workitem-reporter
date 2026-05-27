@@ -8,6 +8,22 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 
 ---
 
+## Current Status
+
+| Phase | Status | Notes |
+|---|---|---|
+| Phase 0 — Skeleton | ✅ Complete | All DoD checks pass |
+| Phase 1 — ADO read-only | 🔄 In progress | — |
+| Phase 2 — Minimal create | ⏳ Pending | — |
+| Phase 3 — Output linter + validation | ⏳ Pending | — |
+| Phase 4 — Freeform dir + attachments | ⏳ Pending | — |
+| Phase 5 — Duplicate detection | ⏳ Pending | — |
+| Phase 6 — Novelty judge + append | ⏳ Pending | — |
+| Phase 7 — MCP server | ⏳ Pending | — |
+| Phase 8 — Polish | ⏳ Pending | — |
+
+---
+
 ## 1. How to use this document
 
 The build is sliced into eight phases (§6). Each phase produces a runnable agent that does *something* end-to-end, so progress is verifiable at every step rather than after weeks of plumbing.
