@@ -1,0 +1,189 @@
+"""Pydantic data models for pbi-agent."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+# ── Linter models (DESIGN §7.1) ──────────────────────────────────────────────
+
+
+class LinterFinding(BaseModel):
+    field: str
+    rule: str
+    snippet: str
+
+
+class LinterResult(BaseModel):
+    ok: bool
+    findings: list[LinterFinding] = Field(default_factory=list)
+
+
+# ── Validation models (DESIGN §7.4) ──────────────────────────────────────────
+
+
+class FieldError(BaseModel):
+    field: str
+    message: str
+    suggestion: str | None = None
+
+
+class ValidationResult(BaseModel):
+    ok: bool
+    errors: list[FieldError] = Field(default_factory=list)
+    warnings: list[FieldError] = Field(default_factory=list)
+
+
+# ── Draft model (DESIGN §8.2) ─────────────────────────────────────────────────
+
+
+class Draft(BaseModel):
+    title: str
+    description: str
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    area_path: str
+    iteration_path: str
+    tags: list[str] = Field(default_factory=list)
+    parent_id: int | None = None
+    related_ids: list[int] = Field(default_factory=list)
+    attachments: list[str] = Field(default_factory=list)
+
+
+# ── MissingField (DESIGN §8.2) ────────────────────────────────────────────────
+
+
+class MissingField(BaseModel):
+    field: str
+    reason: str
+    prompt: str
+
+
+# ── DraftResponse (DESIGN §8.2) ───────────────────────────────────────────────
+
+
+class DraftResponse(BaseModel):
+    status: Literal["needs_info", "ready"]
+    draft: Draft | None = None
+    missing: list[MissingField] = Field(default_factory=list)
+    warnings: list[FieldError] = Field(default_factory=list)
+
+
+# ── SubmitResponse shapes (DESIGN §8.3) ──────────────────────────────────────
+
+
+class WeakMatch(BaseModel):
+    id: int
+    title: str
+    similarity: float
+    url: str
+
+
+class SubmitResponseCreated(BaseModel):
+    status: Literal["created"]
+    pbi_id: int
+    url: str
+    title: str
+    weak_matches: list[WeakMatch] = Field(default_factory=list)
+
+
+class SubmitResponseAppended(BaseModel):
+    status: Literal["appended_to_existing"]
+    pbi_id: int
+    url: str
+    similarity: float
+    comment_added: str
+
+
+class SubmitResponseNoAction(BaseModel):
+    status: Literal["no_action_existing_covers_it"]
+    pbi_id: int
+    url: str
+    similarity: float
+    reason: str
+
+
+type SubmitResponse = SubmitResponseCreated | SubmitResponseAppended | SubmitResponseNoAction
+
+# Discriminated union for Pydantic deserialization
+SubmitResponseAnnotated = Annotated[
+    SubmitResponseCreated | SubmitResponseAppended | SubmitResponseNoAction,
+    Field(discriminator="status"),
+]
+
+
+# ── SearchResponse (DESIGN §8.4) ──────────────────────────────────────────────
+
+
+class SearchCandidate(BaseModel):
+    id: int
+    title: str
+    similarity: float
+    url: str
+
+
+class SearchResponse(BaseModel):
+    query: str
+    candidates: list[SearchCandidate] = Field(default_factory=list)
+
+
+# ── Configuration models (DESIGN §4.2) ───────────────────────────────────────
+
+
+class AzureDevOpsConfig(BaseModel):
+    org_url: str
+    project: str
+    pat_env_var: str = "ADO_PAT"
+
+
+class DefaultsConfig(BaseModel):
+    area_path: str
+    iteration_path: str
+    parent_id: int | None = None
+    related_ids: list[int] = Field(default_factory=list)
+
+
+class TitleConfig(BaseModel):
+    prepend: str = ""
+    require_subtype_tag: bool = True
+
+
+class DuplicateDetectionConfig(BaseModel):
+    mode: Literal["semantic", "lexical"] = "semantic"
+    strong_match_threshold: float = 0.85
+    weak_match_threshold: float = 0.65
+    search_scope: Literal["area_path", "project"] = "area_path"
+    max_candidates: int = 50
+
+
+class EmbeddingConfig(BaseModel):
+    provider: Literal["local", "voyage", "openai"] = "local"
+    model: str = "all-MiniLM-L6-v2"
+    api_key_env_var: str = ""
+
+
+class LlmConfig(BaseModel):
+    extractor_model: str = "claude-opus-4-7"
+    description_quality_model: str = "claude-sonnet-4-6"
+    novelty_judge_model: str = "claude-sonnet-4-6"
+    api_key_env_var: str = "ANTHROPIC_API_KEY"
+
+
+class RetryConfig(BaseModel):
+    extraction_max_attempts: int = 2
+
+
+class TelemetryConfig(BaseModel):
+    path: str = ""
+    enabled: bool = True
+
+
+class AgentConfig(BaseModel):
+    azure_devops: AzureDevOpsConfig
+    defaults: DefaultsConfig
+    title: TitleConfig = Field(default_factory=TitleConfig)
+    duplicate_detection: DuplicateDetectionConfig = Field(default_factory=DuplicateDetectionConfig)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    llm: LlmConfig = Field(default_factory=LlmConfig)
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)

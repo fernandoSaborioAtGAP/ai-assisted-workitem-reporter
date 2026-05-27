@@ -19,7 +19,9 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 def bump(version: str) -> str:
     m = SEMVER.match(version.strip())
     if not m:
-        print(f"ERROR: '{version.strip()}' is not a valid MAJOR.MINOR.PATCH version", file=sys.stderr)
+        print(
+            f"ERROR: '{version.strip()}' is not a valid MAJOR.MINOR.PATCH version", file=sys.stderr
+        )
         sys.exit(1)
     major, minor, patch = m.group(1), m.group(2), int(m.group(3))
     return f"{major}.{minor}.{patch + 1}"
@@ -35,7 +37,7 @@ def main() -> None:
 
     VERSION_FILE.write_text(new + "\n")
     print(f"{old} -> {new}")
-    print(f"  updated: VERSION")
+    print("  updated: VERSION")
 
     if PYPROJECT_FILE.exists():
         text = PYPROJECT_FILE.read_text()
@@ -48,10 +50,10 @@ def main() -> None:
         )
         if updated == text:
             # Fallback: simple replacement of the version line anywhere
-            updated = re.sub(r'(?m)^(version\s*=\s*")[^"]+(")', rf'\g<1>{new}\2', text)
+            updated = re.sub(r'(?m)^(version\s*=\s*")[^"]+(")', rf"\g<1>{new}\2", text)
         if updated != text:
             PYPROJECT_FILE.write_text(updated)
-            print(f"  updated: pyproject.toml")
+            print("  updated: pyproject.toml")
 
 
 if __name__ == "__main__":
