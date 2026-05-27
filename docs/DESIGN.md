@@ -131,7 +131,7 @@ project        = "WebMAP - Elekta - MosaiQ"
 pat_env_var    = "ADO_PAT"          # PAT is read from this env var; never stored in the file
 
 [defaults]
-area_path      = 'WebMAP - Elekta - MosaiQ\Exploring F5 Effort'
+area_path      = 'WebMAP - Elekta - MosaiQ\Testing Backlog Orchestrator'
 iteration_path = 'WebMAP - Elekta - MosaiQ'
 parent_id      = 786022             # optional
 related_ids    = []                 # optional
