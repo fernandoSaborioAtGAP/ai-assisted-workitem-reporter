@@ -17,7 +17,7 @@ parent_id      = 792547
 related_ids    = []
 
 [title]
-prepend             = "[Elekta-Mosaiq] [Test]"
+prepend             = "[Elekta-Mosaiq] [Test PBI] [Ignore]"
 require_subtype_tag = true                # if true, validator requires a second [Tag] after the prepend
 
 [duplicate_detection]

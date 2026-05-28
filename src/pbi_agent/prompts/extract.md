@@ -33,12 +33,10 @@ Return ONLY a JSON object — no markdown fences, no explanation, no preamble. A
 - Must describe what the problem or need is, not how to fix it.
 
 **description**
-- HTML format (use `<p>`, `<ul>`, `<li>`, `<strong>`, `<em>` as needed; no `<html>` or `<body>` wrapper).
-- Must cover all three aspects:
-  1. What is broken or needed
-  2. Where it occurs (screen, workflow, module, or context)
-  3. Expected vs. actual behavior (or the gap the feature would fill)
-- Minimum 50 characters. Write in complete sentences.
+- HTML format (use `<p>`, `<ul>`, `<li>`, `<code>`, `<pre>`, `<strong>`, `<em>`, `<h3>` as needed; no `<html>` or `<body>` wrapper).
+- **Preserve all information from the input.** Convert the input to HTML faithfully and completely — do NOT summarize, omit, or paraphrase any section. Every heading, bullet, code block, error message, version number, step, or note in the input must appear in the output.
+- The description must cover at minimum: what is broken/needed, where it occurs, and expected vs. actual behavior — but these are the *minimum*, not the complete scope. All other sections (steps to reproduce, environment details, additional context, etc.) must also be included.
+- Minimum 50 characters.
 
 **acceptance_criteria**
 - A list of strings, each describing a testable condition that must be true for this PBI to be considered done.
