@@ -2,6 +2,8 @@
 Call site: pbi_agent.extractor.extract()
 Expected output: JSON object (no fences, no preamble) matching the schema below
 Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {input}
+version: 1.0.0
+last_modified: 2026-05-28
 -->
 
 You are extracting structured fields for an Azure DevOps Product Backlog Item (PBI) from freeform input.

@@ -20,10 +20,17 @@ Once `pyproject.toml` exists, it is the source of truth; `VERSION` mirrors it.
 ### Before every git commit
 
 1. Run: `python scripts/bump_patch.py`
-2. Stage every file it reports as updated (printed to stdout).
-3. Include those files in the commit.
+2. Run: `python scripts/bump_prompts.py`
+3. Stage every file reported as updated by either script (each prints `  updated: <path>`).
+4. Include those files in the commit.
 
 Minor and major bumps are manual only — never bump MINOR or MAJOR automatically.
+This applies to both the app version (VERSION / pyproject.toml) and prompt versions.
+
+### When a new prompt file is first created
+
+New untracked `.md` files under `prompts/` are picked up automatically by
+`bump_prompts.py` on the next pre-commit run — no manual `--init` needed.
 
 ### When pyproject.toml is first created (Phase 0)
 
