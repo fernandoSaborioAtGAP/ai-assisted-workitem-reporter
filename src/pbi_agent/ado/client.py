@@ -73,6 +73,17 @@ class AdoClient:
             headers=self._headers("application/json-patch+json"),
         )
 
+    async def post_json_patch(self, path: str, body: Any) -> dict[str, Any]:
+        """POST with application/json-patch+json content type (work item creation)."""
+        url = f"{self._base_url}/{path}"
+        return await self._request(
+            "POST",
+            url,
+            json=body,
+            params={"api-version": _API_VERSION},
+            headers=self._headers("application/json-patch+json"),
+        )
+
     async def _request(
         self,
         method: str,

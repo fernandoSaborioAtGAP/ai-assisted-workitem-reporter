@@ -31,3 +31,16 @@ max_candidates         = 50
 provider        = "local"                  # "local" | "voyage" | "openai"
 model           = "all-MiniLM-L6-v2"
 api_key_env_var = ""                       # required only for cloud providers
+
+[llm]
+extractor_model           = "claude-sonnet-4-6"   # field extraction from freeform input
+description_quality_model = "claude-sonnet-4-6"   # structured judgment on description completeness
+novelty_judge_model       = "claude-sonnet-4-6"   # structured judgment on whether new info exists
+api_key_env_var           = "ANTHROPIC_API_KEY"
+
+[retry]
+extraction_max_attempts = 2               # 1 initial + 1 re-extraction with feedback
+
+[telemetry]
+path    = ""                              # empty = default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl)
+enabled = true

@@ -2,6 +2,7 @@
 
 Phase 0 implements --version, --check (config only), and --config.
 Phase 1 extends --check with real ADO connectivity and path validation.
+Phase 2 adds positional file input: pbi-report ./issue.md
 Full flag set (--batch, --dry-run, etc.) is added in Phase 8.
 """
 
@@ -17,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pbi_agent
+import pbi_agent.core as core
 from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import (
     validate_area_path,
@@ -24,7 +26,8 @@ from pbi_agent.ado.workitems import (
     validate_parent_type,
 )
 from pbi_agent.config import load_config
-from pbi_agent.errors import AdoAuthError, AdoNotFoundError, ConfigError
+from pbi_agent.errors import AdoAuthError, AdoNotFoundError, ConfigError, PbiAgentError
+from pbi_agent.input_parser import parse_input
 from pbi_agent.models import AgentConfig
 from pbi_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 
@@ -60,6 +63,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--check",
         action="store_true",
         help="Validate configuration and ADO connectivity, then exit.",
+    )
+    parser.add_argument(
+        "input",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="INPUT",
+        help="Path to a markdown file to report as a PBI.",
     )
     return parser
 
@@ -225,6 +236,43 @@ def _cmd_check(config_path: Path | None) -> int:
     return 0
 
 
+def _cmd_report(input_path: Path, config_path: Path | None) -> int:
+    """Parse a file, extract fields, create a PBI. Return exit code."""
+    try:
+        cfg = load_config(config_path)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    try:
+        parsed = parse_input(input_path)
+    except FileNotFoundError as exc:
+        print(f"pbi-report: {exc}", file=sys.stderr)
+        return 1
+
+    if not parsed.text_content:
+        print("pbi-report: input file is empty", file=sys.stderr)
+        return 1
+
+    text = parsed.text_content[0]
+
+    try:
+        draft_response = core.draft(text, config=cfg, recorder=recorder)
+        result = core.submit(draft_response.draft, config=cfg, recorder=recorder)  # type: ignore[arg-type]
+    except PbiAgentError as exc:
+        print(f"pbi-report: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"✓ Created PBI #{result.pbi_id}", file=sys.stderr)
+    print(f"  {result.url}", file=sys.stderr)
+    print(f"  Title: {result.title}", file=sys.stderr)
+    return 0
+
+
 def main() -> None:
     _setup_logging()
     parser = _build_parser()
@@ -232,6 +280,9 @@ def main() -> None:
 
     if args.check:
         sys.exit(_cmd_check(args.config))
+
+    if args.input:
+        sys.exit(_cmd_report(args.input, args.config))
 
     parser.print_help(sys.stderr)
     sys.exit(0)

@@ -1,0 +1,272 @@
+"""Integration tests for Phase 2: extractor mock + create_pbi + CLI flow."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import respx
+from httpx import Response
+
+from pbi_agent.ado.client import AdoClient
+from pbi_agent.ado.workitems import create_pbi
+from pbi_agent.cli import _cmd_report
+from pbi_agent.models import (
+    AgentConfig,
+    AzureDevOpsConfig,
+    DefaultsConfig,
+    Draft,
+    DuplicateDetectionConfig,
+    EmbeddingConfig,
+    LlmConfig,
+    RetryConfig,
+    TelemetryConfig,
+    TitleConfig,
+)
+from pbi_agent.validator import validate
+
+ORG = "https://dev.azure.com/testorg"
+PROJECT = "TestProject"
+PAT = "fake-pat"
+BASE = f"{ORG}/{PROJECT}"
+
+
+def _make_client() -> AdoClient:
+    return AdoClient(ORG, PROJECT, PAT)
+
+
+def _make_draft(**overrides: object) -> Draft:
+    defaults: dict[str, object] = {
+        "title": "[Prepend] Test PBI title",
+        "description": "<p>Something is broken here.</p>",
+        "acceptance_criteria": ["The feature works correctly in all cases"],
+        "area_path": f"{PROJECT}\\MyArea",
+        "iteration_path": PROJECT,
+        "tags": ["regression"],
+        "parent_id": 123,
+        "related_ids": [],
+    }
+    defaults.update(overrides)
+    return Draft(**defaults)  # type: ignore[arg-type]
+
+
+def _make_config() -> AgentConfig:
+    return AgentConfig(
+        azure_devops=AzureDevOpsConfig(org_url=ORG, project=PROJECT, pat_env_var="ADO_PAT"),
+        defaults=DefaultsConfig(
+            area_path=f"{PROJECT}\\MyArea",
+            iteration_path=PROJECT,
+            parent_id=123,
+        ),
+        title=TitleConfig(prepend="[Prepend]", require_subtype_tag=False),
+        duplicate_detection=DuplicateDetectionConfig(),
+        embedding=EmbeddingConfig(),
+        llm=LlmConfig(
+            extractor_model="claude-sonnet-4-6",
+            api_key_env_var="ANTHROPIC_API_KEY",
+        ),
+        retry=RetryConfig(),
+        telemetry=TelemetryConfig(enabled=False),
+    )
+
+
+# ── create_pbi ────────────────────────────────────────────────────────────────
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_create_pbi_posts_correct_fields() -> None:
+    captured: dict[str, object] = {}
+
+    async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
+        captured["body"] = json.loads(request.content)
+        captured["content_type"] = request.headers.get("content-type", "")
+        return Response(200, json={"id": 99001, "fields": {}})
+
+    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+
+    draft = _make_draft()
+    client = _make_client()
+    result = await create_pbi(client, draft)
+
+    assert result["id"] == 99001
+    assert "json-patch+json" in str(captured["content_type"])
+
+    ops = {op["path"]: op["value"] for op in captured["body"]}  # type: ignore[index]
+    assert ops["/fields/System.Title"] == draft.title
+    assert ops["/fields/System.AreaPath"] == draft.area_path
+    assert ops["/fields/System.IterationPath"] == draft.iteration_path
+    assert "<li>" in ops["/fields/Microsoft.VSTS.Common.AcceptanceCriteria"]
+    assert "regression" in str(ops.get("/fields/System.Tags", ""))
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_create_pbi_includes_parent_link() -> None:
+    captured: dict[str, object] = {}
+
+    async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
+        captured["body"] = json.loads(request.content)
+        return Response(200, json={"id": 99002, "fields": {}})
+
+    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+
+    draft = _make_draft(parent_id=123)
+    client = _make_client()
+    await create_pbi(client, draft)
+
+    relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
+    assert len(relations) == 1
+    assert "workItems/123" in relations[0]["value"]["url"]
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_create_pbi_no_parent_link_when_none() -> None:
+    captured: dict[str, object] = {}
+
+    async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
+        captured["body"] = json.loads(request.content)
+        return Response(200, json={"id": 99003, "fields": {}})
+
+    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+
+    draft = _make_draft(parent_id=None)
+    client = _make_client()
+    await create_pbi(client, draft)
+
+    relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
+    assert len(relations) == 0
+
+
+# ── validator (existence-only) ────────────────────────────────────────────────
+
+
+def test_validate_empty_title_fails() -> None:
+    draft = _make_draft(title="")
+    result = validate(draft)
+    assert not result.ok
+    assert any(e.field == "title" for e in result.errors)
+
+
+def test_validate_empty_description_fails() -> None:
+    draft = _make_draft(description="   ")
+    result = validate(draft)
+    assert not result.ok
+    assert any(e.field == "description" for e in result.errors)
+
+
+def test_validate_no_criteria_fails() -> None:
+    draft = _make_draft(acceptance_criteria=[])
+    result = validate(draft)
+    assert not result.ok
+    assert any(e.field == "acceptance_criteria" for e in result.errors)
+
+
+def test_validate_full_draft_passes() -> None:
+    draft = _make_draft()
+    result = validate(draft)
+    assert result.ok
+    assert result.errors == []
+
+
+# ── CLI integration ───────────────────────────────────────────────────────────
+
+
+_CONFIG_TOML = f"""\
+[azure_devops]
+org_url     = "{ORG}"
+project     = "{PROJECT}"
+pat_env_var = "ADO_PAT"
+
+[defaults]
+area_path      = "{PROJECT}\\\\MyArea"
+iteration_path = "{PROJECT}"
+parent_id      = 123
+
+[title]
+prepend             = "[Test]"
+require_subtype_tag = false
+
+[llm]
+extractor_model           = "claude-sonnet-4-6"
+description_quality_model = "claude-sonnet-4-6"
+novelty_judge_model       = "claude-sonnet-4-6"
+api_key_env_var           = "ANTHROPIC_API_KEY"
+
+[telemetry]
+enabled = false
+"""
+
+
+@pytest.fixture()
+def config_file(tmp_path: Path) -> Path:
+    p = tmp_path / "pbi-agent.toml"
+    p.write_text(_CONFIG_TOML, encoding="utf-8")
+    return p
+
+
+@pytest.fixture()
+def input_file(tmp_path: Path) -> Path:
+    p = tmp_path / "issue.md"
+    p.write_text(
+        "## Bug: login fails on retry\n\nAfter a failed login the retry button is greyed out.\n"
+        "Expected: retry is available immediately. Actual: retry is disabled for 30 seconds.",
+        encoding="utf-8",
+    )
+    return p
+
+
+_FAKE_DRAFT = Draft(
+    title="Login retry button disabled after failed attempt",
+    description="<p>After a failed login the retry button is greyed out.</p>",
+    acceptance_criteria=["The retry button is enabled immediately after a failed login attempt"],
+    area_path=f"{PROJECT}\\MyArea",
+    iteration_path=PROJECT,
+    tags=[],
+    parent_id=123,
+    related_ids=[],
+)
+
+_FAKE_EXTRACT_RETURN = (_FAKE_DRAFT, 500, 100)
+
+
+@respx.mock
+def test_cli_report_creates_pbi(
+    config_file: Path,
+    input_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ADO_PAT", "valid-pat")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake")
+
+    respx.post(url__regex=r"workitems/\$Product").mock(
+        return_value=Response(200, json={"id": 88001, "fields": {}})
+    )
+
+    with patch("pbi_agent.extractor.extract", return_value=_FAKE_EXTRACT_RETURN):
+        exit_code = _cmd_report(input_file, config_file)
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Created PBI #88001" in captured.err
+    assert "88001" in captured.err
+
+
+@respx.mock
+def test_cli_report_missing_input_file(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ADO_PAT", "valid-pat")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake")
+
+    exit_code = _cmd_report(Path("/nonexistent/path/issue.md"), config_file)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.err  # some error message printed

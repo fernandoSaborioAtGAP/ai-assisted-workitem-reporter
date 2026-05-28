@@ -13,8 +13,8 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 | Phase | Status | Notes |
 |---|---|---|
 | Phase 0 — Skeleton | ✅ Complete | All DoD checks pass |
-| Phase 1 — ADO read-only | 🔄 In progress | — |
-| Phase 2 — Minimal create | ⏳ Pending | — |
+| Phase 1 — ADO read-only | ✅ Complete | All DoD checks pass |
+| Phase 2 — Minimal create | 🔄 In progress | — |
 | Phase 3 — Output linter + validation | ⏳ Pending | — |
 | Phase 4 — Freeform dir + attachments | ⏳ Pending | — |
 | Phase 5 — Duplicate detection | ⏳ Pending | — |
@@ -279,7 +279,7 @@ Eight vertical slices. Each produces a runnable agent.
 - The created PBI has correct title (with prepend applied), description, area, iteration, parent link
 - No validation or duplicate detection yet — failing extraction errors loudly
 - Extractor prompt lives in `prompts/extract.md`, not as an inline string in `extractor.py`; loader (`load_prompt("extract")`) returns the file contents
-- Extractor uses `claude-opus-4-7` (from `[llm].extractor_model` in config) — the heaviest LLM task in the agent gets the strongest model
+- Extractor uses `claude-sonnet-4-6` (from `[llm].extractor_model` in config)
 - Telemetry records a `stage: "extract"` entry with `llm_model`, `tokens_in`, `tokens_out`, `usd_cost`
 
 ### Phase 3 — Output linter + strict validation loop

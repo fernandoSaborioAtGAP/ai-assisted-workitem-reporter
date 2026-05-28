@@ -1,5 +1,56 @@
-<!-- Prompt: extract
-Call site: pbi_agent.extractor — initial field extraction from freeform input
-Expected output: JSON matching Draft schema (title, description, acceptance_criteria, area_path, iteration_path, tags)
-Status: stub — implemented in Phase 2
+<!-- 
+Call site: pbi_agent.extractor.extract()
+Expected output: JSON object (no fences, no preamble) matching the schema below
+Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {input}
 -->
+
+You are extracting structured fields for an Azure DevOps Product Backlog Item (PBI) from freeform input.
+
+## Context
+
+- Default area path (already decided — use exactly as given): {area_path}
+- Default iteration path (already decided — use exactly as given): {iteration_path}
+{subtype_note}
+
+## Output format
+
+Return ONLY a JSON object — no markdown fences, no explanation, no preamble. Any other text will cause a parse error.
+
+```schema
+{
+  "title": "<string>",
+  "description": "<string>",
+  "acceptance_criteria": ["<string>", ...],
+  "tags": ["<string>", ...]
+}
+```
+
+## Field rules
+
+**title**
+- A short, specific description of the issue or feature (10–200 characters).
+- Do NOT include the title prepend — it is applied automatically by the system.
+- Must describe what the problem or need is, not how to fix it.
+
+**description**
+- HTML format (use `<p>`, `<ul>`, `<li>`, `<strong>`, `<em>` as needed; no `<html>` or `<body>` wrapper).
+- Must cover all three aspects:
+  1. What is broken or needed
+  2. Where it occurs (screen, workflow, module, or context)
+  3. Expected vs. actual behavior (or the gap the feature would fill)
+- Minimum 50 characters. Write in complete sentences.
+
+**acceptance_criteria**
+- A list of strings, each describing a testable condition that must be true for this PBI to be considered done.
+- Minimum 1 item. Each item must be at least 5 words.
+- Write as "Given/When/Then" or plain declarative statements ("The system does X when Y").
+- Do not write vague items like "It works correctly."
+
+**tags**
+- Optional list of short keyword labels (alphanumeric + spaces, ≤ 40 chars each).
+- Include only tags that are clearly implied by the input (e.g. a subsystem name, a work category).
+- Empty list `[]` if no tags are obvious.
+
+## Input
+
+{input}

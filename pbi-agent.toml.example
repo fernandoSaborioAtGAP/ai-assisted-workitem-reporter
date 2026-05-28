@@ -38,3 +38,16 @@ model           = "all-MiniLM-L6-v2"           # model name; provider-specific
                                                # WARNING: cloud providers send PBI titles and
                                                # descriptions to a third-party API. Only enable if
                                                # this is acceptable under your data handling policy.
+
+[llm]
+extractor_model           = "claude-sonnet-4-6"   # field extraction from freeform input
+description_quality_model = "claude-sonnet-4-6"   # structured quality check
+novelty_judge_model       = "claude-sonnet-4-6"   # determines whether new info exists
+api_key_env_var           = "ANTHROPIC_API_KEY"   # env var holding the Anthropic API key
+
+[retry]
+extraction_max_attempts = 2               # 1 initial attempt + 1 re-extraction with feedback
+
+[telemetry]
+path    = ""                              # empty = default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl)
+enabled = true                            # set to false to disable telemetry recording entirely

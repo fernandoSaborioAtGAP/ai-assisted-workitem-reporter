@@ -2,7 +2,8 @@
 
 Phase 1 implements: fetch_work_items, validate_area_path,
     validate_iteration_path, validate_parent_type.
-Phase 2 implements: create_pbi, append_to_discussion.
+Phase 2 implements: create_pbi.
+Phase 6 implements: append_to_discussion.
 See DESIGN §10.3, §10.5, §10.6.
 """
 
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pbi_agent.ado.client import AdoClient
+    from pbi_agent.models import Draft
 
 
 async def fetch_work_items(
@@ -63,10 +65,46 @@ async def validate_parent_type(client: AdoClient, parent_id: int) -> str:
 
 async def create_pbi(
     client: AdoClient,
-    fields: dict[str, object],
+    draft: Draft,
 ) -> dict[str, object]:
-    """Create a Product Backlog Item. Returns the created work item."""
-    raise NotImplementedError
+    """Create a Product Backlog Item from a Draft. Returns the ADO work item dict."""
+    criteria_html = "<ul>" + "".join(f"<li>{c}</li>" for c in draft.acceptance_criteria) + "</ul>"
+
+    patch_doc: list[dict[str, object]] = [
+        {"op": "add", "path": "/fields/System.Title", "value": draft.title},
+        {"op": "add", "path": "/fields/System.Description", "value": draft.description},
+        {
+            "op": "add",
+            "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria",
+            "value": criteria_html,
+        },
+        {"op": "add", "path": "/fields/System.AreaPath", "value": draft.area_path},
+        {"op": "add", "path": "/fields/System.IterationPath", "value": draft.iteration_path},
+    ]
+
+    if draft.tags:
+        patch_doc.append(
+            {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(draft.tags)}
+        )
+
+    if draft.parent_id is not None:
+        patch_doc.append(
+            {
+                "op": "add",
+                "path": "/relations/-",
+                "value": {
+                    "rel": "System.LinkTypes.Hierarchy-Reverse",
+                    "url": f"{client.org_url}/_apis/wit/workItems/{draft.parent_id}",
+                },
+            }
+        )
+
+    from typing import cast
+
+    return cast(
+        dict[str, object],
+        await client.post_json_patch("_apis/wit/workitems/$Product%20Backlog%20Item", patch_doc),
+    )
 
 
 async def append_to_discussion(
@@ -74,7 +112,7 @@ async def append_to_discussion(
     work_item_id: int,
     comment: str,
 ) -> None:
-    """Append a comment to the Discussion (System.History) of a work item."""
+    """Append a comment to the Discussion (System.History) of a work item. Phase 6."""
     raise NotImplementedError
 
 
