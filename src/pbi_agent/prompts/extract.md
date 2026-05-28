@@ -2,7 +2,7 @@
 Call site: pbi_agent.extractor.extract()
 Expected output: JSON object (no fences, no preamble) matching the schema below
 Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {input}
-version: 1.0.0
+version: 1.0.1
 last_modified: 2026-05-28
 -->
 
@@ -42,9 +42,11 @@ Return ONLY a JSON object — no markdown fences, no explanation, no preamble. A
 
 **acceptance_criteria**
 - A list of strings, each describing a testable condition that must be true for this PBI to be considered done.
+- **Derive each item solely from information explicitly stated or directly implied by the input. Do not invent conditions not supported by the input.**
 - Minimum 1 item. Each item must be at least 5 words.
 - Write as "Given/When/Then" or plain declarative statements ("The system does X when Y").
 - Do not write vague items like "It works correctly."
+- If the input provides very little detail, write a single concise criterion that reflects the stated goal or expected behavior — do not pad with invented conditions.
 
 **tags**
 - Optional list of short keyword labels (alphanumeric + spaces, ≤ 40 chars each).
