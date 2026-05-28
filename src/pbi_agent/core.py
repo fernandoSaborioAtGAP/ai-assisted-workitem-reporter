@@ -31,6 +31,24 @@ from pbi_agent.models import (
 from pbi_agent.telemetry import TelemetryRecorder
 
 
+def _apply_attachments(
+    draft_obj: Draft,
+    image_attachments: list[tuple[str, str]],
+    all_attachment_urls: list[str],
+) -> None:
+    """Append <img> tags to description and set attachment URLs on the draft.
+
+    Called after extraction so image embedding is guaranteed regardless of
+    what the LLM produced. Mutates draft_obj in place.
+    """
+    if image_attachments:
+        img_html = "\n" + "\n".join(
+            f'<img src="{url}" alt="{name}" />' for name, url in image_attachments
+        )
+        draft_obj.description += img_html
+    draft_obj.attachments = list(all_attachment_urls)
+
+
 def _format_findings_for_feedback(
     linter_findings: list[LinterFinding],
     validator_errors: list[FieldError],
@@ -64,6 +82,12 @@ def draft(
     max_attempts = config.retry.extraction_max_attempts
 
     # ── Upload attachments (once, before the retry loop) ─────────────────────
+    # image_attachments: (filename, url) pairs for images that uploaded OK.
+    # all_attachment_urls: every successfully uploaded URL (images + binary).
+    # These are applied to draft_obj after extraction (not via the LLM) so the
+    # <img> tags are guaranteed present regardless of LLM output.
+    image_attachments: list[tuple[str, str]] = []
+    all_attachment_urls: list[str] = []
     if attachment_paths:
         pat = os.environ[config.azure_devops.pat_env_var]
         ado_client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
@@ -71,8 +95,13 @@ def draft(
             ts_att = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
             try:
                 url = asyncio.run(upload_attachment(ado_client, file_path))
+                all_attachment_urls.append(url)
                 if file_path.suffix.lower() in _IMAGE_EXTS:
-                    text_content = [*text_content, f'<img src="{url}" alt="{file_path.name}" />']
+                    image_attachments.append((file_path.name, url))
+                    # Inject a plain-text note so the LLM knows an image exists.
+                    # The actual <img> tag is appended to the description in Python
+                    # after extraction — not left to the LLM to produce.
+                    text_content = [*text_content, f"[Image attached: {file_path.name}]"]
                 else:
                     text_content = [*text_content, f"[Attachment: {file_path.name}]({url})"]
                 recorder.record(
@@ -163,6 +192,7 @@ def draft(
             last_val_errors = []
             if attempt < max_attempts:
                 continue
+            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
             return DraftResponse(
                 status="needs_info",
                 draft=draft_obj,
@@ -193,6 +223,7 @@ def draft(
             last_val_errors = val_result.errors
             if attempt < max_attempts:
                 continue
+            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
             return DraftResponse(
                 status="needs_info",
                 draft=draft_obj,
@@ -208,6 +239,7 @@ def draft(
             )
 
         # ── All checks passed ─────────────────────────────────────────────────
+        _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
         return DraftResponse(status="ready", draft=draft_obj, warnings=val_result.warnings)
 
     # Should never reach here, but satisfies the type checker

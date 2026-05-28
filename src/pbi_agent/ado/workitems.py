@@ -99,6 +99,19 @@ async def create_pbi(
             }
         )
 
+    for att_url in draft.attachments:
+        patch_doc.append(
+            {
+                "op": "add",
+                "path": "/relations/-",
+                "value": {
+                    "rel": "AttachedFile",
+                    "url": att_url,
+                    "attributes": {"comment": ""},
+                },
+            }
+        )
+
     from typing import cast
 
     return cast(
