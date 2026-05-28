@@ -84,6 +84,28 @@ class AdoClient:
             headers=self._headers("application/json-patch+json"),
         )
 
+    async def post_binary(
+        self,
+        path: str,
+        body: bytes,
+        filename: str,
+        content_type: str = "application/octet-stream",
+    ) -> dict[str, Any]:
+        """POST binary body to ADO (attachment uploads). Returns response JSON."""
+        url = f"{self._base_url}/{path}"
+        headers = {
+            "Authorization": self._auth_header,
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        }
+        return await self._request(
+            "POST",
+            url,
+            content=body,
+            params={"api-version": _API_VERSION, "fileName": filename},
+            headers=headers,
+        )
+
     async def _request(
         self,
         method: str,
@@ -91,6 +113,7 @@ class AdoClient:
         *,
         params: dict[str, str] | None = None,
         json: Any = None,
+        content: bytes | None = None,
         headers: dict[str, str],
     ) -> dict[str, Any]:
         attempt_429 = 0
@@ -99,7 +122,7 @@ class AdoClient:
         async with httpx.AsyncClient() as client:
             while True:
                 response = await client.request(
-                    method, url, headers=headers, params=params, json=json
+                    method, url, headers=headers, params=params, json=json, content=content
                 )
                 short_path = url.split("?")[0]
                 logger.info("%s %s → %d", method, short_path, response.status_code)

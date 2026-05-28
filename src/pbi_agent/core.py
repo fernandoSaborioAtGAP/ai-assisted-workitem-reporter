@@ -8,13 +8,16 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 from pbi_agent import extractor as _ext
 from pbi_agent import linter as _lint
 from pbi_agent import validator as _val
+from pbi_agent.ado.attachments import upload_attachment
 from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import create_pbi
 from pbi_agent.errors import LLMError
+from pbi_agent.input_parser import _IMAGE_EXTS
 from pbi_agent.models import (
     AgentConfig,
     Draft,
@@ -43,21 +46,50 @@ def _format_findings_for_feedback(
 
 
 def draft(
-    input_text: str,
+    text_content: list[str],
     *,
+    attachment_paths: list[Path] | None = None,
     config: AgentConfig,
     recorder: TelemetryRecorder,
-    attachments: list[str] | None = None,
     overrides: dict[str, object] | None = None,
 ) -> DraftResponse:
-    """Extract fields from input text, lint, validate, and return a DraftResponse.
+    """Extract fields from input, lint, validate, and return a DraftResponse.
 
-    Runs up to config.retry.extraction_max_attempts total extraction attempts,
-    shared across linter and validator failures. See DESIGN §7.
+    Uploads attachment_paths before the retry loop (once only) and injects
+    URLs into text_content. Runs up to config.retry.extraction_max_attempts
+    total extraction attempts, shared across linter and validator failures.
+    See DESIGN §7, §10.7.
     """
     api_key = os.environ[config.llm.api_key_env_var]
     max_attempts = config.retry.extraction_max_attempts
-    text_content = [input_text]
+
+    # ── Upload attachments (once, before the retry loop) ─────────────────────
+    if attachment_paths:
+        pat = os.environ[config.azure_devops.pat_env_var]
+        ado_client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+        for file_path in attachment_paths:
+            ts_att = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            try:
+                url = asyncio.run(upload_attachment(ado_client, file_path))
+                if file_path.suffix.lower() in _IMAGE_EXTS:
+                    text_content = [*text_content, f'<img src="{url}" alt="{file_path.name}" />']
+                else:
+                    text_content = [*text_content, f"[Attachment: {file_path.name}]({url})"]
+                recorder.record(
+                    "attachment_upload",
+                    outcome="ok",
+                    ts_start=ts_att,
+                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+                )
+            except Exception as exc:
+                text_content = [*text_content, f"[attachment upload failed: {file_path.name}]"]
+                recorder.record(
+                    "attachment_upload",
+                    outcome="failed",
+                    ts_start=ts_att,
+                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+                    error_class=type(exc).__name__,
+                )
 
     last_linter_findings: list[LinterFinding] = []
     last_val_errors: list[FieldError] = []

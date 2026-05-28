@@ -281,19 +281,30 @@ def _cmd_report(
         print(f"pbi-report: {exc}", file=sys.stderr)
         return 1
 
-    if not parsed.text_content:
-        print("pbi-report: input file is empty", file=sys.stderr)
+    if not parsed.text_content and not parsed.attachment_paths:
+        print("pbi-report: input is empty", file=sys.stderr)
         return 1
 
-    # Accumulated text grows if the user provides additional context interactively
-    accumulated_text = parsed.text_content[0]
+    # accumulated_text grows if the user provides additional context interactively
+    accumulated_text: list[str] = parsed.text_content
+    # Attachments are uploaded only on the first draft() call; URLs get injected into
+    # accumulated_text so subsequent calls reuse them without re-uploading.
+    pending_attachments: list[Path] | None = parsed.attachment_paths or None
+    first_pass = True
 
     while True:
         try:
-            draft_response = core.draft(accumulated_text, config=cfg, recorder=recorder)
+            draft_response = core.draft(
+                accumulated_text,
+                attachment_paths=pending_attachments if first_pass else None,
+                config=cfg,
+                recorder=recorder,
+            )
         except PbiAgentError as exc:
             print(f"pbi-report: {exc}", file=sys.stderr)
             return 1
+        finally:
+            first_pass = False
 
         # Surface non-blocking warnings regardless of status
         for warning in draft_response.warnings:
@@ -329,7 +340,7 @@ def _cmd_report(
             print("pbi-report: no answers provided, aborting.", file=sys.stderr)
             return 1
 
-        accumulated_text = accumulated_text + "\n\n---\n\n" + "\n\n".join(user_answers)
+        accumulated_text = [*accumulated_text, "\n\n".join(user_answers)]
 
     # Draft is ready — show preview (required per DESIGN §8.5) then submit
     assert draft_response.draft is not None

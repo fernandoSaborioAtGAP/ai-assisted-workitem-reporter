@@ -1,0 +1,9 @@
+2026-05-28 10:14:33.412 ERROR [MosaiqWeb] SqlException in PatientRecordRepository.SaveAsync
+System.Data.SqlClient.SqlException (0x80131904): Timeout expired. The timeout period elapsed
+prior to completion of the operation or the server is not responding.
+   at System.Data.SqlClient.SqlCommand.EndExecuteNonQueryInternal(IAsyncResult asyncResult)
+   at System.Data.SqlClient.SqlCommand.EndExecuteNonQueryAsync(IAsyncResult asyncResult)
+   at System.Threading.Tasks.TaskFactory`1.FromAsyncCoreLogic(IAsyncResult iar, ...)
+   at Mosaiq.Data.PatientRecordRepository.SaveAsync(PatientRecord record)
+   at Mosaiq.Web.Controllers.PatientController.SaveTreatmentSummary(TreatmentSummaryModel model)
+ClientConnectionId: a3b9c2d1-4e5f-6789-abcd-ef0123456789
