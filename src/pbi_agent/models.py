@@ -20,7 +20,15 @@ class LinterResult(BaseModel):
     findings: list[LinterFinding] = Field(default_factory=list)
 
 
-# ── Validation models (DESIGN §7.4) ──────────────────────────────────────────
+# ── Validation models (DESIGN §7.3, §7.4) ────────────────────────────────────
+
+
+class DescriptionQualityResult(BaseModel):
+    covers_what: bool
+    covers_where: bool
+    covers_expected_vs_actual: bool
+    missing_aspects: list[str] = Field(default_factory=list)
+    suggested_prompt: str = ""
 
 
 class FieldError(BaseModel):

@@ -14,8 +14,8 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 |---|---|---|
 | Phase 0 — Skeleton | ✅ Complete | All DoD checks pass |
 | Phase 1 — ADO read-only | ✅ Complete | All DoD checks pass |
-| Phase 2 — Minimal create | 🔄 In progress | — |
-| Phase 3 — Output linter + validation | ⏳ Pending | — |
+| Phase 2 — Minimal create | ✅ Complete | All DoD checks pass |
+| Phase 3 — Output linter + validation | 🔄 In progress | — |
 | Phase 4 — Freeform dir + attachments | ⏳ Pending | — |
 | Phase 5 — Duplicate detection | ⏳ Pending | — |
 | Phase 6 — Novelty judge + append | ⏳ Pending | — |

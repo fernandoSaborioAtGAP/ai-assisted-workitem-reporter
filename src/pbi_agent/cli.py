@@ -1,9 +1,10 @@
 """CLI entry point for pbi-report.
 
-Phase 0 implements --version, --check (config only), and --config.
-Phase 1 extends --check with real ADO connectivity and path validation.
-Phase 2 adds positional file input: pbi-report ./issue.md
-Full flag set (--batch, --dry-run, etc.) is added in Phase 8.
+Phase 0: --version, --check (config only), --config.
+Phase 1: --check extended with ADO connectivity and path validation.
+Phase 2: positional file input (pbi-report ./issue.md).
+Phase 3: interactive loop, --non-interactive flag, preview step.
+Full flag set (--batch, --dry-run, etc.) added in Phase 8.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from pbi_agent.ado.workitems import (
 from pbi_agent.config import load_config
 from pbi_agent.errors import AdoAuthError, AdoNotFoundError, ConfigError, PbiAgentError
 from pbi_agent.input_parser import parse_input
-from pbi_agent.models import AgentConfig
+from pbi_agent.models import AgentConfig, Draft
 from pbi_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 
 
@@ -65,6 +66,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Validate configuration and ADO connectivity, then exit.",
     )
     parser.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Exit non-zero with structured error JSON instead of prompting for missing fields.",
+    )
+    parser.add_argument(
         "input",
         nargs="?",
         type=Path,
@@ -73,6 +79,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to a markdown file to report as a PBI.",
     )
     return parser
+
+
+def _print_preview(draft_obj: Draft) -> None:
+    """Print a human-readable preview of the draft to stderr. Required per DESIGN §8.5."""
+    print("\n--- Draft Preview ---", file=sys.stderr)
+    print(f"  Title:  {draft_obj.title}", file=sys.stderr)
+    print(f"  Area:   {draft_obj.area_path}", file=sys.stderr)
+    print(f"  Sprint: {draft_obj.iteration_path}", file=sys.stderr)
+    if draft_obj.parent_id:
+        print(f"  Parent: #{draft_obj.parent_id}", file=sys.stderr)
+    if draft_obj.tags:
+        print(f"  Tags:   {', '.join(draft_obj.tags)}", file=sys.stderr)
+    for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
+        print(f"  AC{i}: {criterion}", file=sys.stderr)
+    print("--- End Preview ---\n", file=sys.stderr)
 
 
 async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
@@ -236,8 +257,14 @@ def _cmd_check(config_path: Path | None) -> int:
     return 0
 
 
-def _cmd_report(input_path: Path, config_path: Path | None) -> int:
-    """Parse a file, extract fields, create a PBI. Return exit code."""
+def _cmd_report(
+    input_path: Path,
+    config_path: Path | None,
+    non_interactive: bool = False,
+) -> int:
+    """Parse a file, extract and validate fields, then create a PBI. Return exit code."""
+    import json as _json
+
     try:
         cfg = load_config(config_path)
     except ConfigError as exc:
@@ -258,11 +285,58 @@ def _cmd_report(input_path: Path, config_path: Path | None) -> int:
         print("pbi-report: input file is empty", file=sys.stderr)
         return 1
 
-    text = parsed.text_content[0]
+    # Accumulated text grows if the user provides additional context interactively
+    accumulated_text = parsed.text_content[0]
+
+    while True:
+        try:
+            draft_response = core.draft(accumulated_text, config=cfg, recorder=recorder)
+        except PbiAgentError as exc:
+            print(f"pbi-report: {exc}", file=sys.stderr)
+            return 1
+
+        # Surface non-blocking warnings regardless of status
+        for warning in draft_response.warnings:
+            print(f"  Warning ({warning.field}): {warning.message}", file=sys.stderr)
+
+        if draft_response.status == "ready":
+            break
+
+        # status == "needs_info"
+        if non_interactive:
+            error_payload = {
+                "status": "needs_info",
+                "missing": [m.model_dump() for m in draft_response.missing],
+                "warnings": [w.model_dump() for w in draft_response.warnings],
+            }
+            print(_json.dumps(error_payload, indent=2))
+            return 1
+
+        # Interactive: prompt the user for each missing field
+        print("\nSome fields need clarification:", file=sys.stderr)
+        user_answers: list[str] = []
+        for missing in draft_response.missing:
+            print(f"\n  {missing.prompt}", file=sys.stderr)
+            try:
+                answer = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\npbi-report: cancelled", file=sys.stderr)
+                return 1
+            if answer:
+                user_answers.append(f"Additional information for {missing.field}: {answer}")
+
+        if not user_answers:
+            print("pbi-report: no answers provided, aborting.", file=sys.stderr)
+            return 1
+
+        accumulated_text = accumulated_text + "\n\n---\n\n" + "\n\n".join(user_answers)
+
+    # Draft is ready — show preview (required per DESIGN §8.5) then submit
+    assert draft_response.draft is not None
+    _print_preview(draft_response.draft)
 
     try:
-        draft_response = core.draft(text, config=cfg, recorder=recorder)
-        result = core.submit(draft_response.draft, config=cfg, recorder=recorder)  # type: ignore[arg-type]
+        result = core.submit(draft_response.draft, config=cfg, recorder=recorder)
     except PbiAgentError as exc:
         print(f"pbi-report: {exc}", file=sys.stderr)
         return 1
@@ -282,7 +356,7 @@ def main() -> None:
         sys.exit(_cmd_check(args.config))
 
     if args.input:
-        sys.exit(_cmd_report(args.input, args.config))
+        sys.exit(_cmd_report(args.input, args.config, non_interactive=args.non_interactive))
 
     parser.print_help(sys.stderr)
     sys.exit(0)

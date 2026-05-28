@@ -1,8 +1,6 @@
 """Core library functions: draft(), submit(), search().
 
-Phase 2 implements draft() and submit() for single-file input with existence-only
-validation and direct PBI creation (no dup detection, no validation loop).
-Phases 3-6 extend these functions progressively.
+Phase 3 adds lint → validate retry loop to draft(). Phases 5-6 extend submit().
 """
 
 from __future__ import annotations
@@ -12,18 +10,36 @@ import os
 from datetime import UTC, datetime
 
 from pbi_agent import extractor as _ext
+from pbi_agent import linter as _lint
 from pbi_agent import validator as _val
 from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import create_pbi
-from pbi_agent.errors import LLMError, ValidationError
+from pbi_agent.errors import LLMError
 from pbi_agent.models import (
     AgentConfig,
     Draft,
     DraftResponse,
+    FieldError,
+    LinterFinding,
+    MissingField,
     SearchResponse,
     SubmitResponseCreated,
 )
 from pbi_agent.telemetry import TelemetryRecorder
+
+
+def _format_findings_for_feedback(
+    linter_findings: list[LinterFinding],
+    validator_errors: list[FieldError],
+) -> str:
+    """Format linter findings + validator errors into a numbered list for the retry prompt."""
+    lines: list[str] = []
+    for i, f in enumerate(linter_findings, 1):
+        lines.append(f"{i}. [field: {f.field}] Rule: {f.rule} — snippet: {f.snippet!r}")
+    offset = len(linter_findings)
+    for i, e in enumerate(validator_errors, offset + 1):
+        lines.append(f"{i}. [field: {e.field}] Validation error: {e.message}")
+    return "\n".join(lines)
 
 
 def draft(
@@ -34,50 +50,136 @@ def draft(
     attachments: list[str] | None = None,
     overrides: dict[str, object] | None = None,
 ) -> DraftResponse:
-    """Extract fields from input text, validate existence, return a ready draft.
+    """Extract fields from input text, lint, validate, and return a DraftResponse.
 
-    Phase 2: no re-extraction loop, no linter, no ADO path resolution.
+    Runs up to config.retry.extraction_max_attempts total extraction attempts,
+    shared across linter and validator failures. See DESIGN §7.
     """
     api_key = os.environ[config.llm.api_key_env_var]
-    ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-    try:
-        draft_obj, tok_in, tok_out = _ext.extract(
-            [input_text],
-            llm_model=config.llm.extractor_model,
+    max_attempts = config.retry.extraction_max_attempts
+    text_content = [input_text]
+
+    last_linter_findings: list[LinterFinding] = []
+    last_val_errors: list[FieldError] = []
+
+    for attempt in range(1, max_attempts + 1):
+        # ── Extract ───────────────────────────────────────────────────────────
+        ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+        try:
+            if attempt == 1:
+                draft_obj, tok_in, tok_out = _ext.extract(
+                    text_content,
+                    llm_model=config.llm.extractor_model,
+                    api_key=api_key,
+                    area_path=config.defaults.area_path,
+                    iteration_path=config.defaults.iteration_path,
+                    parent_id=config.defaults.parent_id,
+                    related_ids=list(config.defaults.related_ids),
+                    require_subtype_tag=config.title.require_subtype_tag,
+                )
+            else:
+                feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
+                draft_obj, tok_in, tok_out = _ext.extract_with_feedback(
+                    text_content,
+                    feedback,
+                    llm_model=config.llm.extractor_model,
+                    api_key=api_key,
+                    area_path=config.defaults.area_path,
+                    iteration_path=config.defaults.iteration_path,
+                    parent_id=config.defaults.parent_id,
+                    related_ids=list(config.defaults.related_ids),
+                    require_subtype_tag=config.title.require_subtype_tag,
+                )
+            # Apply title prepend before linting so linter sees the final title
+            draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="ok",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                llm_model=config.llm.extractor_model,
+                tokens_in=tok_in,
+                tokens_out=tok_out,
+            )
+        except LLMError as exc:
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="failed",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                error_class=type(exc).__name__,
+            )
+            raise
+
+        # ── Lint ──────────────────────────────────────────────────────────────
+        lint_ts = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+        lint_result = _lint.lint(draft_obj)
+        recorder.record(
+            "lint",
+            outcome="ok" if lint_result.ok else "retry",
+            attempt=attempt,
+            ts_start=lint_ts,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+        )
+
+        if not lint_result.ok:
+            last_linter_findings = lint_result.findings
+            last_val_errors = []
+            if attempt < max_attempts:
+                continue
+            return DraftResponse(
+                status="needs_info",
+                draft=draft_obj,
+                missing=[
+                    MissingField(
+                        field=f.field,
+                        reason=f"Linter rule violated: {f.rule}",
+                        prompt=(
+                            f"The extracted {f.field} has a quality problem ({f.rule}). "
+                            "Please clarify or rephrase the input."
+                        ),
+                    )
+                    for f in lint_result.findings
+                ],
+            )
+
+        # ── Validate ──────────────────────────────────────────────────────────
+        val_result = _val.validate(
+            draft_obj,
+            config=config,
             api_key=api_key,
-            area_path=config.defaults.area_path,
-            iteration_path=config.defaults.iteration_path,
-            parent_id=config.defaults.parent_id,
-            related_ids=list(config.defaults.related_ids),
-            require_subtype_tag=config.title.require_subtype_tag,
+            attempt=attempt,
+            recorder=recorder,
         )
-        draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()
-        ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-        recorder.record(
-            "extract",
-            outcome="ok",
-            ts_start=ts_start,
-            ts_end=ts_end,
-            llm_model=config.llm.extractor_model,
-            tokens_in=tok_in,
-            tokens_out=tok_out,
-        )
-    except LLMError as exc:
-        ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-        recorder.record(
-            "extract",
-            outcome="failed",
-            ts_start=ts_start,
-            ts_end=ts_end,
-            error_class=type(exc).__name__,
-        )
-        raise
 
-    val_result = _val.validate(draft_obj)
-    if not val_result.ok:
-        raise ValidationError(val_result.errors)
+        if not val_result.ok:
+            last_linter_findings = []
+            last_val_errors = val_result.errors
+            if attempt < max_attempts:
+                continue
+            return DraftResponse(
+                status="needs_info",
+                draft=draft_obj,
+                missing=[
+                    MissingField(
+                        field=e.field,
+                        reason=e.message,
+                        prompt=e.suggestion or f"Please provide a valid {e.field}.",
+                    )
+                    for e in val_result.errors
+                ],
+                warnings=val_result.warnings,
+            )
 
-    return DraftResponse(status="ready", draft=draft_obj)
+        # ── All checks passed ─────────────────────────────────────────────────
+        return DraftResponse(status="ready", draft=draft_obj, warnings=val_result.warnings)
+
+    # Should never reach here, but satisfies the type checker
+    raise RuntimeError("Unreachable: retry loop exited without returning")
 
 
 def submit(
@@ -96,9 +198,7 @@ def submit(
     result = asyncio.run(create_pbi(client, draft_obj))
     ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     pbi_id = int(str(result["id"]))
-    url = (
-        f"{config.azure_devops.org_url}/{config.azure_devops.project}" f"/_workitems/edit/{pbi_id}"
-    )
+    url = f"{config.azure_devops.org_url}/{config.azure_devops.project}/_workitems/edit/{pbi_id}"
     recorder.record("create", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200)
     return SubmitResponseCreated(status="created", pbi_id=pbi_id, url=url, title=draft_obj.title)
 
