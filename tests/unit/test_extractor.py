@@ -1,0 +1,71 @@
+"""Unit tests for extractor._parse_response and its JSON-extraction fallback."""
+
+import json
+
+import pytest
+
+from pbi_agent.errors import LLMError
+from pbi_agent.extractor import _parse_response
+
+_VALID_PAYLOAD = {
+    "title": "Login page crashes on empty password",
+    "description": "<p>Submitting an empty password causes a 500 error.</p>",
+    "acceptance_criteria": ["Given empty password, when submitted, then error message shown"],
+    "tags": ["login", "crash"],
+}
+
+_VALID_JSON = json.dumps(_VALID_PAYLOAD)
+
+
+def test_clean_json():
+    data = _parse_response(_VALID_JSON, "Extractor")
+    assert data["title"] == _VALID_PAYLOAD["title"]
+    assert data["description"] == _VALID_PAYLOAD["description"]
+
+
+def test_fenced_json():
+    fenced = f"```json\n{_VALID_JSON}\n```"
+    data = _parse_response(fenced, "Extractor")
+    assert data["title"] == _VALID_PAYLOAD["title"]
+
+
+def test_preamble_then_json():
+    preamble = (
+        "I can see an image is referenced but I cannot view or process the actual image "
+        "content from the placeholder text alone.\n\n"
+        "Since I must not invent information not supported by the input, I will create a "
+        "minimal but valid PBI based solely on what is inferable.\n\n"
+    )
+    raw = preamble + _VALID_JSON
+    data = _parse_response(raw, "Extractor")
+    assert data["title"] == _VALID_PAYLOAD["title"]
+    assert data["acceptance_criteria"] == _VALID_PAYLOAD["acceptance_criteria"]
+
+
+def test_preamble_with_nested_json():
+    nested_payload = {
+        "title": "Dashboard timeout on slow networks",
+        "description": '<p>Error: <code>{"status": 504}</code> appears after 30s.</p>',
+        "acceptance_criteria": [
+            "Given slow network, when dashboard loads, then timeout message shown within 5s"
+        ],
+        "tags": ["dashboard", "network"],
+    }
+    raw = "Here is the extracted PBI:\n\n" + json.dumps(nested_payload)
+    data = _parse_response(raw, "Extractor")
+    assert data["title"] == nested_payload["title"]
+    assert "504" in data["description"]
+
+
+def test_no_json_at_all():
+    with pytest.raises(LLMError, match="non-JSON output"):
+        _parse_response("I am unable to extract a PBI from this input.", "Extractor")
+
+
+def test_missing_required_key():
+    incomplete = json.dumps(
+        {"title": "Something", "description": "Desc", "tags": []}
+        # acceptance_criteria is missing
+    )
+    with pytest.raises(LLMError, match="missing keys"):
+        _parse_response(incomplete, "Extractor")

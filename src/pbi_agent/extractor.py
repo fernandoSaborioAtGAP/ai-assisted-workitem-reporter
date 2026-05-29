@@ -28,6 +28,39 @@ def _subtype_note(require: bool) -> str:
     return ""
 
 
+def _extract_json_object(text: str) -> str | None:
+    """Find the first complete top-level JSON object in text via brace-depth tracking.
+
+    Handles nested objects/arrays and escaped quotes inside strings correctly.
+    Returns the substring from the opening to the matching closing brace, or None.
+    """
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_string = False
+    escape_next = False
+    for i, ch in enumerate(text[start:], start):
+        if escape_next:
+            escape_next = False
+            continue
+        if ch == "\\" and in_string:
+            escape_next = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
 def _parse_response(raw: str, error_prefix: str) -> dict[str, object]:
     """Parse LLM text response into a validated JSON dict."""
     fence_match = _FENCE_RE.match(raw)
@@ -36,8 +69,20 @@ def _parse_response(raw: str, error_prefix: str) -> dict[str, object]:
 
     try:
         data: dict[str, object] = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise LLMError(f"{error_prefix} returned non-JSON output: {exc}\n---\n{raw[:500]}") from exc
+    except json.JSONDecodeError as first_exc:
+        # LLM added preamble text before the JSON — try to extract the embedded object.
+        candidate = _extract_json_object(raw)
+        if candidate:
+            try:
+                data = json.loads(candidate)
+            except json.JSONDecodeError as exc:
+                raise LLMError(
+                    f"{error_prefix} returned non-JSON output: {exc}\n---\n{raw[:500]}"
+                ) from exc
+        else:
+            raise LLMError(
+                f"{error_prefix} returned non-JSON output: {first_exc}\n---\n{raw[:500]}"
+            ) from first_exc
 
     missing = _REQUIRED_KEYS - data.keys()
     if missing:
