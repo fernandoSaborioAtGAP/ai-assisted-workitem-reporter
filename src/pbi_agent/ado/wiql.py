@@ -5,8 +5,11 @@ See DESIGN §10.4.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from pbi_agent.ado.client import AdoClient
@@ -92,9 +95,18 @@ def extract_keywords(title: str, description: str, max_kw: int = 10) -> list[str
     return sorted(counts, key=lambda k: -counts[k])[:max_kw]
 
 
-async def run_wiql_query(client: AdoClient, query: str) -> list[int]:
-    """POST a WIQL query and return matching work item IDs."""
-    result = await client.post("_apis/wit/wiql", {"query": query})
+async def run_wiql_query(client: AdoClient, query: str, max_results: int = 50) -> list[int]:
+    """POST a WIQL query and return matching work item IDs.
+
+    max_results is passed as the $top URL parameter per WIQL REST API convention;
+    it does NOT belong in the query string itself.
+    """
+    logger.debug("WIQL query:\n%s", query)
+    result = await client.post(
+        "_apis/wit/wiql",
+        {"query": query},
+        extra_params={"$top": str(max_results)},
+    )
     items = result.get("workItems", [])
     return [int(item["id"]) for item in items]
 
@@ -103,17 +115,19 @@ def build_keyword_query(
     project: str,
     area_path: str,
     keywords: list[str],
-    max_results: int = 50,
 ) -> str:
-    """Build a WIQL query that matches PBIs containing the given keywords.
+    """Build a WIQL query that matches PBIs whose title contains the given keywords.
 
     When keywords is empty, returns all PBIs under the area path (no text filter).
     Single-quotes in values are escaped by doubling per WIQL convention.
+    System.Description is an HTML field and does not support CONTAINS in WIQL;
+    description similarity is handled by the semantic ranking stage instead.
+    Result-count limiting is done via the $top REST parameter in run_wiql_query.
     """
     escaped_area = area_path.replace("'", "''")
 
     base = (
-        f"SELECT TOP {max_results} [System.Id], [System.Title]\n"
+        "SELECT [System.Id], [System.Title]\n"
         "FROM WorkItems\n"
         "WHERE [System.TeamProject] = @project\n"
         "  AND [System.WorkItemType] = 'Product Backlog Item'\n"
@@ -127,7 +141,6 @@ def build_keyword_query(
     for kw in keywords[:10]:
         esc = kw.replace("'", "''")
         clauses.append(f"[System.Title] CONTAINS '{esc}'")
-        clauses.append(f"[System.Description] CONTAINS '{esc}'")
 
     condition = " OR ".join(clauses)
     return base + f"\n  AND ({condition})\nORDER BY [System.ChangedDate] DESC"

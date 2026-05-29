@@ -55,9 +55,11 @@ def _item_text(item: dict[str, Any]) -> str:
     return f"{title}\n{desc}".strip()
 
 
-async def _fetch_candidates(client: AdoClient, wiql: str) -> tuple[list[dict[str, Any]], list[int]]:
+async def _fetch_candidates(
+    client: AdoClient, wiql: str, max_results: int = 50
+) -> tuple[list[dict[str, Any]], list[int]]:
     """Run WIQL pre-filter then fetch full work items in one event-loop run."""
-    ids = await run_wiql_query(client, wiql)
+    ids = await run_wiql_query(client, wiql, max_results)
     if not ids:
         return [], []
     items = await fetch_work_items(client, ids)
@@ -86,9 +88,9 @@ def find_duplicates(
 
     # Stage 1: lexical pre-filter
     keywords = extract_keywords(draft.title, draft.description)
-    wiql = build_keyword_query(project, area_path, keywords, config.max_candidates)
+    wiql = build_keyword_query(project, area_path, keywords)
     work_items: list[dict[str, Any]]
-    work_items, candidate_ids = asyncio.run(_fetch_candidates(client, wiql))
+    work_items, candidate_ids = asyncio.run(_fetch_candidates(client, wiql, config.max_candidates))
     logger.info("Lexical pre-filter returned %d candidate(s)", len(candidate_ids))
 
     if not work_items:

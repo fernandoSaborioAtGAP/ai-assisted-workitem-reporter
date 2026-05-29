@@ -10,7 +10,7 @@ def test_build_with_keywords() -> None:
     assert "CONTAINS 'crash'" in q
     assert "CONTAINS 'login'" in q
     assert "[System.Title]" in q
-    assert "[System.Description]" in q
+    assert "[System.Description]" not in q
 
 
 def test_build_no_keywords() -> None:
@@ -32,14 +32,10 @@ def test_area_path_quote_escaping() -> None:
     assert "O''Brien''s Area" in q
 
 
-def test_top_clause() -> None:
-    q = build_keyword_query("P", "P\\A", ["x"], max_results=25)
-    assert "SELECT TOP 25" in q
-
-
-def test_default_top_clause() -> None:
+def test_no_top_in_select() -> None:
     q = build_keyword_query("P", "P\\A", ["x"])
-    assert "SELECT TOP 50" in q
+    assert "SELECT TOP" not in q
+    assert "SELECT [System.Id]" in q
 
 
 def test_keyword_limit_at_ten() -> None:

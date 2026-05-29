@@ -51,14 +51,19 @@ class AdoClient:
         query.update({k: str(v) for k, v in params.items()})
         return await self._request("GET", url, params=query, headers=self._headers())
 
-    async def post(self, path: str, body: Any) -> dict[str, Any]:
+    async def post(
+        self, path: str, body: Any, *, extra_params: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         """POST request against the ADO API. Returns response JSON."""
         url = f"{self._base_url}/{path}"
+        params: dict[str, str] = {"api-version": _API_VERSION}
+        if extra_params:
+            params.update(extra_params)
         return await self._request(
             "POST",
             url,
             json=body,
-            params={"api-version": _API_VERSION},
+            params=params,
             headers=self._headers(),
         )
 

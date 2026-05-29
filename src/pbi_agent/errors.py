@@ -30,7 +30,10 @@ class AdoApiError(PbiAgentError):
     def __init__(self, status: int, response_body: str | None = None) -> None:
         self.status = status
         self.response_body = response_body
-        super().__init__(f"ADO API error {status}")
+        msg = f"ADO API error {status}"
+        if response_body:
+            msg += f": {response_body}"
+        super().__init__(msg)
 
 
 class AdoAuthError(AdoApiError):
