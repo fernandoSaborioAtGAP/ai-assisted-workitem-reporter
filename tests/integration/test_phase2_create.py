@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import respx
@@ -17,6 +17,7 @@ from pbi_agent.models import (
     AgentConfig,
     AzureDevOpsConfig,
     DefaultsConfig,
+    DescriptionQualityResult,
     Draft,
     DuplicateDetectionConfig,
     EmbeddingConfig,
@@ -25,6 +26,7 @@ from pbi_agent.models import (
     TelemetryConfig,
     TitleConfig,
 )
+from pbi_agent.telemetry import TelemetryRecorder
 from pbi_agent.validator import validate
 
 ORG = "https://dev.azure.com/testorg"
@@ -70,6 +72,10 @@ def _make_config() -> AgentConfig:
         retry=RetryConfig(),
         telemetry=TelemetryConfig(enabled=False),
     )
+
+
+def _make_recorder() -> TelemetryRecorder:
+    return TelemetryRecorder("test", None)
 
 
 # ── create_pbi ────────────────────────────────────────────────────────────────
@@ -146,28 +152,38 @@ async def test_create_pbi_no_parent_link_when_none() -> None:
 
 def test_validate_empty_title_fails() -> None:
     draft = _make_draft(title="")
-    result = validate(draft)
+    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "title" for e in result.errors)
 
 
 def test_validate_empty_description_fails() -> None:
     draft = _make_draft(description="   ")
-    result = validate(draft)
+    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "description" for e in result.errors)
 
 
 def test_validate_no_criteria_fails() -> None:
     draft = _make_draft(acceptance_criteria=[])
-    result = validate(draft)
+    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "acceptance_criteria" for e in result.errors)
 
 
-def test_validate_full_draft_passes() -> None:
-    draft = _make_draft()
-    result = validate(draft)
+@patch("pbi_agent.validator._check_description_quality")
+def test_validate_full_draft_passes(mock_dq: MagicMock) -> None:
+    mock_dq.return_value = DescriptionQualityResult(
+        covers_what=True,
+        covers_where=True,
+        covers_expected_vs_actual=True,
+        missing_aspects=[],
+        suggested_prompt="",
+    )
+    draft = _make_draft(
+        description="<p>The login button does nothing when clicked on the settings page.</p>"
+    )
+    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
     assert result.ok
     assert result.errors == []
 
