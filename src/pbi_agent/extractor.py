@@ -77,11 +77,13 @@ def _parse_response(raw: str, error_prefix: str) -> dict[str, object]:
                 data = json.loads(candidate)
             except json.JSONDecodeError as exc:
                 raise LLMError(
-                    f"{error_prefix} returned non-JSON output: {exc}\n---\n{raw[:500]}"
+                    f"{error_prefix} returned non-JSON output: {exc}\n"
+                    f"LLM raw output (excerpt):\n{raw[:500]}"
                 ) from exc
         else:
             raise LLMError(
-                f"{error_prefix} returned non-JSON output: {first_exc}\n---\n{raw[:500]}"
+                f"{error_prefix} returned non-JSON output: {first_exc}\n"
+                f"LLM raw output (excerpt):\n{raw[:500]}"
             ) from first_exc
 
     missing = _REQUIRED_KEYS - data.keys()

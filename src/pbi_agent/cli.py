@@ -302,6 +302,7 @@ def _cmd_report(
             )
         except PbiAgentError as exc:
             print(f"pbi-report: {exc}", file=sys.stderr)
+            print("pbi-report: PBI was NOT created.", file=sys.stderr)
             return 1
         finally:
             first_pass = False
@@ -350,6 +351,7 @@ def _cmd_report(
         result = core.submit(draft_response.draft, config=cfg, recorder=recorder)
     except PbiAgentError as exc:
         print(f"pbi-report: {exc}", file=sys.stderr)
+        print("pbi-report: PBI was NOT created.", file=sys.stderr)
         return 1
 
     print(f"✓ Created PBI #{result.pbi_id}", file=sys.stderr)
