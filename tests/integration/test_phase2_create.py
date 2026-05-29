@@ -247,7 +247,13 @@ def test_cli_report_creates_pbi(
         return_value=Response(200, json={"id": 88001, "fields": {}})
     )
 
-    with patch("pbi_agent.extractor.extract", return_value=_FAKE_EXTRACT_RETURN):
+    from pbi_agent.dup_detector import DupResult
+
+    with (
+        patch("pbi_agent.extractor.extract", return_value=_FAKE_EXTRACT_RETURN),
+        patch("pbi_agent.core.find_duplicates", return_value=DupResult()),
+        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+    ):
         exit_code = _cmd_report(input_file, config_file)
 
     assert exit_code == 0

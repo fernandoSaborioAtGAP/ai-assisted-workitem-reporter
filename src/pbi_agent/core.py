@@ -1,11 +1,13 @@
 """Core library functions: draft(), submit(), search().
 
-Phase 3 adds lint → validate retry loop to draft(). Phases 5-6 extend submit().
+Phase 3 adds lint → validate retry loop to draft(). Phase 5 adds dup detection
+to submit(). Phase 6 extends submit() with the novelty judge + append flow.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +18,8 @@ from pbi_agent import validator as _val
 from pbi_agent.ado.attachments import upload_attachment
 from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import create_pbi
+from pbi_agent.dup_detector import find_duplicates
+from pbi_agent.embeddings import make_embedding_provider
 from pbi_agent.errors import LLMError
 from pbi_agent.input_parser import _IMAGE_EXTS
 from pbi_agent.models import (
@@ -27,8 +31,11 @@ from pbi_agent.models import (
     MissingField,
     SearchResponse,
     SubmitResponseCreated,
+    WeakMatch,
 )
 from pbi_agent.telemetry import TelemetryRecorder
+
+logger = logging.getLogger(__name__)
 
 
 def _apply_attachments(
@@ -252,21 +259,86 @@ def submit(
     config: AgentConfig,
     recorder: TelemetryRecorder,
 ) -> SubmitResponseCreated:
-    """Create a PBI in ADO. Phase 2: no duplicate detection.
+    """Create a PBI in ADO with duplicate detection.
 
-    Phases 5-6 extend this to run dup detection and the novelty judge.
+    Phase 5: runs dup_detector before create. Weak matches are surfaced in
+    SubmitResponseCreated.weak_matches. Strong matches log a warning and still
+    create (Phase 6 will add the novelty judge + append flow).
     """
     pat = os.environ[config.azure_devops.pat_env_var]
     client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+
+    embedding = make_embedding_provider(config.embedding)
+    dup_result = find_duplicates(
+        draft_obj,
+        client=client,
+        embedding=embedding,
+        config=config.duplicate_detection,
+        area_path=config.defaults.area_path,
+        org_url=config.azure_devops.org_url,
+        project=config.azure_devops.project,
+        recorder=recorder,
+    )
+
+    if dup_result.strong_matches:
+        logger.warning(
+            "%d strong duplicate(s) found (highest similarity %.2f). "
+            "Creating new PBI — Phase 6 will add the novelty judge and append flow.",
+            len(dup_result.strong_matches),
+            dup_result.strong_matches[0].similarity,
+        )
+
     ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     result = asyncio.run(create_pbi(client, draft_obj))
     ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     pbi_id = int(str(result["id"]))
     url = f"{config.azure_devops.org_url}/{config.azure_devops.project}/_workitems/edit/{pbi_id}"
     recorder.record("create", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200)
-    return SubmitResponseCreated(status="created", pbi_id=pbi_id, url=url, title=draft_obj.title)
+
+    weak_matches = [
+        WeakMatch(id=c.id, title=c.title, similarity=c.similarity, url=c.url)
+        for c in dup_result.weak_matches
+    ]
+    return SubmitResponseCreated(
+        status="created",
+        pbi_id=pbi_id,
+        url=url,
+        title=draft_obj.title,
+        weak_matches=weak_matches,
+    )
 
 
-def search(query: str, scope: str | None = None) -> SearchResponse:
-    """Standalone duplicate search. Phase 5."""
-    raise NotImplementedError
+def search(
+    query: str,
+    *,
+    config: AgentConfig,
+    recorder: TelemetryRecorder,
+    scope: str | None = None,
+) -> SearchResponse:
+    """Standalone duplicate search without creating a PBI."""
+    pat = os.environ[config.azure_devops.pat_env_var]
+    client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+    embedding = make_embedding_provider(config.embedding)
+
+    area_path = scope or config.defaults.area_path
+    probe_draft = Draft(
+        title=query,
+        description="",
+        area_path=area_path,
+        iteration_path=config.defaults.iteration_path,
+    )
+
+    dup_result = find_duplicates(
+        probe_draft,
+        client=client,
+        embedding=embedding,
+        config=config.duplicate_detection,
+        area_path=area_path,
+        org_url=config.azure_devops.org_url,
+        project=config.azure_devops.project,
+        recorder=recorder,
+    )
+
+    candidates = [*dup_result.strong_matches, *dup_result.weak_matches]
+    candidates.sort(key=lambda c: -c.similarity)
+    return SearchResponse(query=query, candidates=candidates)

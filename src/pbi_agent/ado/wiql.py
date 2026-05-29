@@ -1,9 +1,102 @@
-"""WIQL query builder for the lexical duplicate pre-filter.
+"""WIQL query builder and lexical helpers for the duplicate pre-filter.
 
 See DESIGN §10.4.
 """
 
 from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pbi_agent.ado.client import AdoClient
+
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "but",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "of",
+        "with",
+        "by",
+        "from",
+        "is",
+        "it",
+        "this",
+        "that",
+        "be",
+        "are",
+        "was",
+        "were",
+        "has",
+        "have",
+        "had",
+        "not",
+        "no",
+        "can",
+        "will",
+        "should",
+        "would",
+        "could",
+        "if",
+        "then",
+        "when",
+        "where",
+        "which",
+        "who",
+        "what",
+        "how",
+        "why",
+        "as",
+        "up",
+        "do",
+        "did",
+        "its",
+        "into",
+        "than",
+        "so",
+        "about",
+        "also",
+        "all",
+        "after",
+        "before",
+        "more",
+        "just",
+        "any",
+        "may",
+    }
+)
+
+
+def extract_keywords(title: str, description: str, max_kw: int = 10) -> list[str]:
+    """Extract top keywords from title+description for the WIQL pre-filter.
+
+    Strips HTML, tokenizes, removes stopwords, returns up to max_kw
+    terms sorted by descending frequency.
+    """
+    plain_desc = re.sub(r"<[^>]+>", " ", description)
+    text = f"{title} {plain_desc}"
+    tokens = re.findall(r"[a-zA-Z]{3,}", text.lower())
+    counts: dict[str, int] = {}
+    for t in tokens:
+        if t not in _STOPWORDS:
+            counts[t] = counts.get(t, 0) + 1
+    return sorted(counts, key=lambda k: -counts[k])[:max_kw]
+
+
+async def run_wiql_query(client: AdoClient, query: str) -> list[int]:
+    """POST a WIQL query and return matching work item IDs."""
+    result = await client.post("_apis/wit/wiql", {"query": query})
+    items = result.get("workItems", [])
+    return [int(item["id"]) for item in items]
 
 
 def build_keyword_query(
