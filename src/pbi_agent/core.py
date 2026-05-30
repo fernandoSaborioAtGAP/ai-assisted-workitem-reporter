@@ -17,7 +17,7 @@ from pbi_agent import linter as _lint
 from pbi_agent import validator as _val
 from pbi_agent.ado.attachments import upload_attachment
 from pbi_agent.ado.client import AdoClient
-from pbi_agent.ado.workitems import create_pbi
+from pbi_agent.ado.workitems import append_to_discussion, create_pbi, fetch_work_items
 from pbi_agent.dup_detector import find_duplicates
 from pbi_agent.embeddings import make_embedding_provider
 from pbi_agent.errors import LLMError
@@ -30,9 +30,12 @@ from pbi_agent.models import (
     LinterFinding,
     MissingField,
     SearchResponse,
+    SubmitResponseAppended,
     SubmitResponseCreated,
+    SubmitResponseNoAction,
     WeakMatch,
 )
+from pbi_agent.novelty_judge import judge_novelty
 from pbi_agent.telemetry import TelemetryRecorder
 
 logger = logging.getLogger(__name__)
@@ -258,12 +261,12 @@ def submit(
     *,
     config: AgentConfig,
     recorder: TelemetryRecorder,
-) -> SubmitResponseCreated:
-    """Create a PBI in ADO with duplicate detection.
+) -> SubmitResponseCreated | SubmitResponseAppended | SubmitResponseNoAction:
+    """Create a PBI in ADO with duplicate detection and novelty judgment.
 
-    Phase 5: runs dup_detector before create. Weak matches are surfaced in
-    SubmitResponseCreated.weak_matches. Strong matches log a warning and still
-    create (Phase 6 will add the novelty judge + append flow).
+    Weak matches are surfaced in SubmitResponseCreated.weak_matches. Strong
+    matches route through the novelty judge: append, no-action, or create on
+    judge failure (DESIGN §9.3, §12).
     """
     pat = os.environ[config.azure_devops.pat_env_var]
     client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
@@ -281,12 +284,50 @@ def submit(
     )
 
     if dup_result.strong_matches:
-        logger.warning(
-            "%d strong duplicate(s) found (highest similarity %.2f). "
-            "Creating new PBI — Phase 6 will add the novelty judge and append flow.",
-            len(dup_result.strong_matches),
-            dup_result.strong_matches[0].similarity,
-        )
+        top = dup_result.strong_matches[0]
+        try:
+            existing_items = asyncio.run(fetch_work_items(client, [top.id]))
+            existing_pbi: dict[str, object] = existing_items[0] if existing_items else {}
+            new_report: dict[str, object] = {
+                "title": draft_obj.title,
+                "description": draft_obj.description,
+            }
+            api_key = os.environ[config.llm.api_key_env_var]
+
+            ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            adds_new_info, summary = judge_novelty(
+                existing_pbi,
+                new_report,
+                llm_model=config.llm.novelty_judge_model,
+                api_key=api_key,
+                recorder=recorder,
+            )
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+
+            if adds_new_info and summary:
+                asyncio.run(append_to_discussion(client, top.id, summary))
+                recorder.record(
+                    "append", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200
+                )
+                return SubmitResponseAppended(
+                    status="appended_to_existing",
+                    pbi_id=top.id,
+                    url=top.url,
+                    similarity=top.similarity,
+                    comment_added=summary,
+                )
+            else:
+                recorder.record("no_action", outcome="ok", ts_start=ts_start, ts_end=ts_end)
+                return SubmitResponseNoAction(
+                    status="no_action_existing_covers_it",
+                    pbi_id=top.id,
+                    url=top.url,
+                    similarity=top.similarity,
+                    reason="Existing PBI already covers the new report.",
+                )
+        except LLMError as exc:
+            logger.warning("Novelty judge failed (%s); falling through to create new PBI.", exc)
+            # Fall through to create below (DESIGN §12 graceful degradation)
 
     ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     result = asyncio.run(create_pbi(client, draft_obj))

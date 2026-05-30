@@ -118,13 +118,31 @@ def test_submit_with_weak_matches_creates_and_reports(monkeypatch: pytest.Monkey
 
 
 @respx.mock
-def test_submit_with_strong_match_still_creates(
+def test_submit_with_strong_match_judge_fails_creates(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Phase 5 placeholder: strong match logs warning but PBI is still created."""
+    """Strong match where novelty judge fails: warning logged, new PBI created (DESIGN §12)."""
     monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
 
+    respx.get(url__regex=r"workitems.*ids=200").mock(
+        return_value=Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "id": 200,
+                        "fields": {
+                            "System.Title": "Login crashes after timeout",
+                            "System.Description": "<p>Existing.</p>",
+                            "System.History": "",
+                        },
+                    }
+                ]
+            },
+        )
+    )
     respx.post(url__regex=r"workitems/\$Product").mock(
         return_value=Response(200, json={"id": 55003, "fields": {}})
     )
@@ -137,25 +155,49 @@ def test_submit_with_strong_match_still_creates(
     )
     dup_with_strong = DupResult(strong_matches=[strong])
 
+    from pbi_agent.errors import LLMError
+
     with (
         caplog.at_level(logging.WARNING, logger="pbi_agent.core"),
         patch("pbi_agent.core.find_duplicates", return_value=dup_with_strong),
         patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch(
+            "pbi_agent.core.judge_novelty",
+            side_effect=LLMError("Anthropic API error: simulated failure"),
+        ),
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
     assert result.status == "created"
     assert result.pbi_id == 55003
-    assert any("strong duplicate" in msg.lower() for msg in caplog.messages)
+    assert any("novelty judge failed" in msg.lower() for msg in caplog.messages)
 
 
 @respx.mock
 def test_submit_weak_and_strong_creates_with_weak_in_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both weak and strong matches present: creates PBI, only weak in response."""
+    """Both weak and strong present, judge fails: creates PBI with weak matches reported."""
     monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
 
+    respx.get(url__regex=r"workitems.*ids=201").mock(
+        return_value=Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "id": 201,
+                        "fields": {
+                            "System.Title": "Login crashes after timeout",
+                            "System.Description": "<p>Existing.</p>",
+                            "System.History": "",
+                        },
+                    }
+                ]
+            },
+        )
+    )
     respx.post(url__regex=r"workitems/\$Product").mock(
         return_value=Response(200, json={"id": 55004, "fields": {}})
     )
@@ -174,9 +216,15 @@ def test_submit_weak_and_strong_creates_with_weak_in_response(
     )
     dup = DupResult(weak_matches=[weak], strong_matches=[strong])
 
+    from pbi_agent.errors import LLMError
+
     with (
         patch("pbi_agent.core.find_duplicates", return_value=dup),
         patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch(
+            "pbi_agent.core.judge_novelty",
+            side_effect=LLMError("simulated failure"),
+        ),
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 

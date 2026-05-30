@@ -354,9 +354,18 @@ def _cmd_report(
         print("pbi-report: PBI was NOT created.", file=sys.stderr)
         return 1
 
-    print(f"✓ Created PBI #{result.pbi_id}", file=sys.stderr)
-    print(f"  {result.url}", file=sys.stderr)
-    print(f"  Title: {result.title}", file=sys.stderr)
+    if result.status == "created":
+        print(f"✓ Created PBI #{result.pbi_id}", file=sys.stderr)
+        print(f"  {result.url}", file=sys.stderr)
+        print(f"  Title: {result.title}", file=sys.stderr)
+    elif result.status == "appended_to_existing":
+        print(f"✓ Appended to existing PBI #{result.pbi_id}", file=sys.stderr)
+        print(f"  {result.url}", file=sys.stderr)
+        print(f"  New info added: {result.comment_added}", file=sys.stderr)
+    else:
+        print(f"— No action taken (duplicate of PBI #{result.pbi_id})", file=sys.stderr)
+        print(f"  {result.url}", file=sys.stderr)
+        print(f"  Reason: {result.reason}", file=sys.stderr)
     return 0
 
 

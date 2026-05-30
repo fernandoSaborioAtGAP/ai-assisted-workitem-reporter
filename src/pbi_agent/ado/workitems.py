@@ -125,8 +125,9 @@ async def append_to_discussion(
     work_item_id: int,
     comment: str,
 ) -> None:
-    """Append a comment to the Discussion (System.History) of a work item. Phase 6."""
-    raise NotImplementedError
+    """Append a comment to the Discussion (System.History) of a work item."""
+    patch_doc = [{"op": "add", "path": "/fields/System.History", "value": comment}]
+    await client.patch(f"_apis/wit/workitems/{work_item_id}", patch_doc)
 
 
 def _strip_project_prefix(project: str, path: str) -> str:
