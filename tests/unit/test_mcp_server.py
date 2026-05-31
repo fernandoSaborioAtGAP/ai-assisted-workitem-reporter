@@ -1,0 +1,223 @@
+"""Unit tests for mcp_server tool handlers and main() entry point."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from pbi_agent.models import (
+    Draft,
+    DraftResponse,
+    MissingField,
+    SearchCandidate,
+    SearchResponse,
+    SubmitResponseAppended,
+    SubmitResponseCreated,
+    SubmitResponseNoAction,
+)
+
+
+@contextmanager
+def _mock_ctx():
+    """Patch load_config and TelemetryRecorder so tools don't need a real config."""
+    config = MagicMock()
+    recorder = MagicMock()
+    with (
+        patch("pbi_agent.mcp_server.load_config", return_value=config),
+        patch("pbi_agent.mcp_server.TelemetryRecorder", return_value=recorder),
+    ):
+        yield
+
+
+def _sample_draft() -> Draft:
+    return Draft(
+        title="[Elekta-Mosaiq][Zero Stubs] Login crash",
+        description="App crashes after 30s idle on login screen.",
+        area_path="Elekta-Mosaiq",
+        iteration_path="Elekta-Mosaiq\\Sprint 1",
+    )
+
+
+# ── pbi_draft ─────────────────────────────────────────────────────────────────
+
+
+def test_pbi_draft_returns_ready_shape():
+    from pbi_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
+        result = pbi_draft("Login crashes after 30s idle")
+
+    assert result["status"] == "ready"
+    assert result["draft"]["title"] == "[Elekta-Mosaiq][Zero Stubs] Login crash"
+    assert "missing" in result
+    assert "warnings" in result
+
+
+def test_pbi_draft_returns_needs_info_shape():
+    from pbi_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(
+        status="needs_info",
+        missing=[
+            MissingField(
+                field="acceptance_criteria",
+                reason="no criteria found",
+                prompt="What needs to be true for this PBI to be done?",
+            )
+        ],
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
+        result = pbi_draft("Something crashed")
+
+    assert result["status"] == "needs_info"
+    assert len(result["missing"]) == 1
+    assert result["missing"][0]["field"] == "acceptance_criteria"
+    assert result["missing"][0]["prompt"] == "What needs to be true for this PBI to be done?"
+
+
+def test_pbi_draft_passes_attachments_and_overrides():
+    from pbi_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response) as mock_draft:
+        pbi_draft("text", attachments=["a.png"], overrides={"tags": ["Sprint 3"]})
+
+    call_kwargs = mock_draft.call_args
+    assert call_kwargs.kwargs["overrides"] == {"tags": ["Sprint 3"]}
+    paths = call_kwargs.kwargs["attachment_paths"]
+    assert paths is not None and len(paths) == 1
+    assert str(paths[0]) == "a.png"
+
+
+# ── pbi_submit ────────────────────────────────────────────────────────────────
+
+
+def test_pbi_submit_created_shape():
+    from pbi_agent.mcp_server import pbi_submit
+
+    response = SubmitResponseCreated(
+        status="created",
+        pbi_id=791987,
+        url="https://dev.azure.com/org/proj/_workitems/edit/791987",
+        title="[Elekta-Mosaiq][Zero Stubs] Login crash",
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+        result = pbi_submit(_sample_draft().model_dump())
+
+    assert result["status"] == "created"
+    assert result["pbi_id"] == 791987
+    assert "url" in result
+    assert "weak_matches" in result
+
+
+def test_pbi_submit_appended_shape():
+    from pbi_agent.mcp_server import pbi_submit
+
+    response = SubmitResponseAppended(
+        status="appended_to_existing",
+        pbi_id=787869,
+        url="https://dev.azure.com/org/proj/_workitems/edit/787869",
+        similarity=0.91,
+        comment_added="New occurrence: also crashes on network timeout",
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+        result = pbi_submit(_sample_draft().model_dump())
+
+    assert result["status"] == "appended_to_existing"
+    assert result["pbi_id"] == 787869
+    assert result["similarity"] == pytest.approx(0.91)
+    assert result["comment_added"] == "New occurrence: also crashes on network timeout"
+
+
+def test_pbi_submit_no_action_shape():
+    from pbi_agent.mcp_server import pbi_submit
+
+    response = SubmitResponseNoAction(
+        status="no_action_existing_covers_it",
+        pbi_id=787869,
+        url="https://dev.azure.com/org/proj/_workitems/edit/787869",
+        similarity=0.93,
+        reason="All information already documented in the existing PBI.",
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+        result = pbi_submit(_sample_draft().model_dump())
+
+    assert result["status"] == "no_action_existing_covers_it"
+    assert result["reason"] == "All information already documented in the existing PBI."
+    assert result["similarity"] == pytest.approx(0.93)
+
+
+# ── pbi_search ────────────────────────────────────────────────────────────────
+
+
+def test_pbi_search_returns_search_response_shape():
+    from pbi_agent.mcp_server import pbi_search
+
+    response = SearchResponse(
+        query="login crash timeout",
+        candidates=[
+            SearchCandidate(
+                id=787869,
+                title="Login crash on timeout",
+                similarity=0.91,
+                url="https://dev.azure.com/org/proj/_workitems/edit/787869",
+            ),
+            SearchCandidate(
+                id=776543,
+                title="Idle timeout handling",
+                similarity=0.74,
+                url="https://dev.azure.com/org/proj/_workitems/edit/776543",
+            ),
+        ],
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_search", return_value=response):
+        result = pbi_search("login crash timeout")
+
+    assert result["query"] == "login crash timeout"
+    assert len(result["candidates"]) == 2
+    assert result["candidates"][0]["id"] == 787869
+    assert result["candidates"][0]["similarity"] == pytest.approx(0.91)
+
+
+def test_pbi_search_passes_scope():
+    from pbi_agent.mcp_server import pbi_search
+
+    response = SearchResponse(query="q", candidates=[])
+    with (
+        _mock_ctx(),
+        patch("pbi_agent.mcp_server.core_search", return_value=response) as mock_search,
+    ):
+        pbi_search("q", scope="project")
+
+    assert mock_search.call_args.kwargs["scope"] == "project"
+
+
+# ── main() ────────────────────────────────────────────────────────────────────
+
+
+def test_main_http_exits_if_token_env_var_unset(monkeypatch):
+    from pbi_agent.mcp_server import main
+
+    monkeypatch.setattr(sys, "argv", ["pbi-agent-mcp", "--transport", "http", "--port", "3001"])
+    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+
+    with pytest.raises(SystemExit):
+        main()
+
+
+def test_main_http_exits_if_custom_token_env_var_unset(monkeypatch):
+    from pbi_agent.mcp_server import main
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pbi-agent-mcp", "--transport", "http", "--auth-token-env-var", "MY_TOKEN"],
+    )
+    monkeypatch.delenv("MY_TOKEN", raising=False)
+
+    with pytest.raises(SystemExit):
+        main()
