@@ -19,7 +19,7 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 | Phase 4 — Freeform dir + attachments | ✅ Complete | All DoD checks pass |
 | Phase 5 — Duplicate detection | ✅ Complete | All DoD checks pass |
 | Phase 6 — Novelty judge + append | ✅ Complete | All DoD checks pass |
-| Phase 7 — MCP server | ⏳ Pending | — |
+| Phase 7 — MCP server | ✅ Complete | All DoD checks pass |
 | Phase 8 — Polish | ⏳ Pending | — |
 
 ---
