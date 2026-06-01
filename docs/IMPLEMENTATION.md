@@ -18,9 +18,9 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 | Phase 3 — Output linter + validation | ✅ Complete | All DoD checks pass |
 | Phase 4 — Freeform dir + attachments | ✅ Complete | All DoD checks pass |
 | Phase 5 — Duplicate detection | ✅ Complete | All DoD checks pass |
-| Phase 6 — Novelty judge + append | ✅ Complete | All DoD checks pass |
+| Phase 6 — Novelty judge + append | ✅ Complete | Core flow done; cloud embeddings (voyage, openai) are stubs — see §14 |
 | Phase 7 — MCP server | ✅ Complete | All DoD checks pass |
-| Phase 8 — Polish | ⏳ Pending | — |
+| Phase 8 — Polish | ✅ Complete | All DoD checks pass |
 
 ---
 
@@ -662,3 +662,4 @@ The following are intentionally not covered in v1 and would require a follow-up 
 - OpenTelemetry / structured logging
 - Auto-classification of PBI sub-types beyond what the LLM extractor produces
 - Bidirectional sync (reading updates back from ADO into local state)
+- Full cloud embedding provider implementations — `embeddings/voyage.py` and `embeddings/openai.py` exist as stubs (classes present, `embed()` raises `NotImplementedError`). Selecting `provider = "voyage"` or `provider = "openai"` in config will fail at runtime until these are implemented.
