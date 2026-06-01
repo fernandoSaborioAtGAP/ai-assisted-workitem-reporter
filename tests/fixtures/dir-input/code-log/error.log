@@ -1,0 +1,5 @@
+[2026-05-28 14:33:11] ERROR TreatmentController.SaveTreatmentPlan
+System.NullReferenceException: Object reference not set to an instance of an object.
+   at MosaiQ.Web.Controllers.TreatmentController.SaveTreatmentPlan(TreatmentPlanDto dto)
+   at lambda_method(Closure, Object, Object[])
+   at Microsoft.AspNetCore.Mvc.Infrastructure.ActionMethodExecutor.SyncActionResultExecutor.Execute(...)
