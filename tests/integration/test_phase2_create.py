@@ -263,14 +263,25 @@ def test_cli_report_creates_pbi(
         return_value=Response(200, json={"id": 88001, "fields": {}})
     )
 
+    import argparse
+
     from pbi_agent.dup_detector import DupResult
+
+    args = argparse.Namespace(
+        config=config_file,
+        input=input_file,
+        non_interactive=False,
+        dry_run=False,
+        json_output=False,
+        batch=False,
+    )
 
     with (
         patch("pbi_agent.extractor.extract", return_value=_FAKE_EXTRACT_RETURN),
         patch("pbi_agent.core.find_duplicates", return_value=DupResult()),
         patch("pbi_agent.core.make_embedding_provider", return_value=None),
     ):
-        exit_code = _cmd_report(input_file, config_file)
+        exit_code = _cmd_report(args)
 
     assert exit_code == 0
     captured = capsys.readouterr()
@@ -287,7 +298,17 @@ def test_cli_report_missing_input_file(
     monkeypatch.setenv("ADO_PAT", "valid-pat")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake")
 
-    exit_code = _cmd_report(Path("/nonexistent/path/issue.md"), config_file)
+    import argparse
+
+    args = argparse.Namespace(
+        config=config_file,
+        input=Path("/nonexistent/path/issue.md"),
+        non_interactive=False,
+        dry_run=False,
+        json_output=False,
+        batch=False,
+    )
+    exit_code = _cmd_report(args)
 
     assert exit_code == 1
     captured = capsys.readouterr()

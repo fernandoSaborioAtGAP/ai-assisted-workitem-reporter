@@ -1,0 +1,623 @@
+"""Unit tests for Phase 8 CLI flags: --dry-run, --json, --batch."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from pbi_agent.cli import _cmd_batch, _cmd_report, _process_one
+from pbi_agent.errors import PbiAgentError
+from pbi_agent.models import (
+    Draft,
+    DraftResponse,
+    MissingField,
+    SubmitResponseAppended,
+    SubmitResponseCreated,
+    SubmitResponseNoAction,
+)
+
+# ── Fixtures ──────────────────────────────────────────────────────────────────
+
+_CONFIG_TOML = """\
+[azure_devops]
+org_url     = "https://dev.azure.com/testorg"
+project     = "TestProject"
+pat_env_var = "ADO_PAT"
+
+[defaults]
+area_path      = "TestProject\\\\MyArea"
+iteration_path = "TestProject"
+"""
+
+
+@pytest.fixture()
+def config_file(tmp_path: Path) -> Path:
+    p = tmp_path / "pbi-agent.toml"
+    p.write_text(_CONFIG_TOML, encoding="utf-8")
+    return p
+
+
+@pytest.fixture()
+def ready_draft() -> Draft:
+    return Draft(
+        title="[TestProject] [BugFix] Login crashes on empty password",
+        description="<p>Login crashes. Expected: validation error. Actual: 500.</p>",
+        acceptance_criteria=["Error shown for empty password"],
+        area_path=r"TestProject\MyArea",
+        iteration_path="TestProject",
+    )
+
+
+@pytest.fixture()
+def ready_response(ready_draft: Draft) -> DraftResponse:
+    return DraftResponse(status="ready", draft=ready_draft)
+
+
+@pytest.fixture()
+def submit_created(ready_draft: Draft) -> SubmitResponseCreated:
+    return SubmitResponseCreated(
+        status="created",
+        pbi_id=12345,
+        url="https://dev.azure.com/testorg/TestProject/_workitems/edit/12345",
+        title=ready_draft.title,
+    )
+
+
+def _make_args(config_file: Path, input_path: Path, **kwargs: object) -> argparse.Namespace:
+    defaults = {
+        "config": config_file,
+        "input": input_path,
+        "non_interactive": False,
+        "dry_run": False,
+        "json_output": False,
+        "batch": False,
+    }
+    defaults.update(kwargs)
+    return argparse.Namespace(**defaults)
+
+
+def _make_parsed_input(text: str = "Some bug description.") -> MagicMock:
+    mock = MagicMock()
+    mock.text_content = [text]
+    mock.attachment_paths = []
+    return mock
+
+
+# ── _process_one: dry-run ─────────────────────────────────────────────────────
+
+
+def test_process_one_dry_run_skips_submit(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response) as mock_draft,
+        patch("pbi_agent.cli.core.submit") as mock_submit,
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=True,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "dry-run"
+    assert result["draft"] is not None
+    mock_draft.assert_called_once()
+    mock_submit.assert_not_called()
+
+
+def test_process_one_dry_run_returns_draft_data(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=True,
+            show_preview=False,
+        )
+
+    assert result["draft"]["status"] == "ready"
+    assert result["draft"]["draft"]["title"] is not None
+
+
+# ── _process_one: needs_info + non_interactive ────────────────────────────────
+
+
+def test_process_one_needs_info_non_interactive_returns_failed(
+    tmp_path: Path,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("vague report")
+
+    needs_info_response = DraftResponse(
+        status="needs_info",
+        missing=[MissingField(field="title", reason="unclear", prompt="What is the title?")],
+    )
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=needs_info_response),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "failed"
+    assert result["needs_info"] is not None
+    assert result["needs_info"]["status"] == "needs_info"
+    assert len(result["needs_info"]["missing"]) == 1
+
+
+# ── _process_one: successful submit ──────────────────────────────────────────
+
+
+def test_process_one_submit_created(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "created"
+    assert result["pbi_id"] == 12345
+    assert result["url"] is not None
+    assert result["response"]["status"] == "created"
+
+
+def test_process_one_submit_appended(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    appended = SubmitResponseAppended(
+        status="appended_to_existing",
+        pbi_id=999,
+        url="https://dev.azure.com/x",
+        similarity=0.9,
+        comment_added="Extra context added.",
+    )
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=appended),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "appended"
+    assert result["pbi_id"] == 999
+
+
+def test_process_one_submit_no_op(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    no_op = SubmitResponseNoAction(
+        status="no_action_existing_covers_it",
+        pbi_id=777,
+        url="https://dev.azure.com/x",
+        similarity=0.95,
+        reason="Existing PBI covers this exactly.",
+    )
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=no_op),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "no-op"
+    assert result["pbi_id"] == 777
+
+
+# ── _process_one: error paths ────────────────────────────────────────────────
+
+
+def test_process_one_empty_input_fails(tmp_path: Path) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("")
+
+    empty_parsed = MagicMock()
+    empty_parsed.text_content = []
+    empty_parsed.attachment_paths = []
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with patch("pbi_agent.cli.parse_input", return_value=empty_parsed):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "failed"
+    assert "empty" in (result["error"] or "")
+
+
+def test_process_one_pbi_agent_error_fails(
+    tmp_path: Path,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug")
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", side_effect=PbiAgentError("LLM timeout")),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "failed"
+    assert "LLM timeout" in (result["error"] or "")
+
+
+# ── _cmd_report: --dry-run + --json ──────────────────────────────────────────
+
+
+def test_cmd_report_dry_run_json(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    args = _make_args(config_file, input_file, dry_run=True, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit") as mock_submit,
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 0
+    mock_submit.assert_not_called()
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "ready"
+
+
+def test_cmd_report_json_success(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    args = _make_args(config_file, input_file, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 0
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "created"
+    assert data["pbi_id"] == 12345
+
+
+def test_cmd_report_non_interactive_needs_info_prints_json(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("vague")
+
+    needs_info = DraftResponse(
+        status="needs_info",
+        missing=[MissingField(field="title", reason="unclear", prompt="What's the title?")],
+    )
+
+    args = _make_args(config_file, input_file, non_interactive=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
+        patch("pbi_agent.cli.core.draft", return_value=needs_info),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 1
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "needs_info"
+    assert len(data["missing"]) == 1
+
+
+def test_cmd_report_failure_json_mode(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug")
+
+    args = _make_args(config_file, input_file, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", side_effect=PbiAgentError("LLM error")),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 1
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "failed"
+    assert "LLM error" in data["error"]
+
+
+# ── _cmd_batch ────────────────────────────────────────────────────────────────
+
+
+def test_cmd_batch_processes_each_subdir(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    (batch_dir / "issue-1").mkdir()
+    (batch_dir / "issue-1" / "description.md").write_text("Bug one")
+    (batch_dir / "issue-2").mkdir()
+    (batch_dir / "issue-2" / "description.md").write_text("Bug two")
+
+    args = _make_args(config_file, batch_dir, batch=True)
+
+    call_count = 0
+
+    def fake_draft(*a: object, **kw: object) -> DraftResponse:
+        nonlocal call_count
+        call_count += 1
+        return ready_response
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", side_effect=fake_draft),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_batch(args)
+
+    assert rc == 0
+    assert call_count == 2
+
+
+def test_cmd_batch_partial_failure_returns_1(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    (batch_dir / "ok-item").mkdir()
+    (batch_dir / "ok-item" / "description.md").write_text("Good bug")
+    (batch_dir / "bad-item").mkdir()
+    (batch_dir / "bad-item" / "description.md").write_text("Problem")
+
+    args = _make_args(config_file, batch_dir, batch=True)
+
+    call_count = 0
+
+    def flaky_draft(*a: object, **kw: object) -> DraftResponse:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise PbiAgentError("extraction failed")
+        return ready_response
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", side_effect=flaky_draft),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_batch(args)
+
+    assert rc == 1
+    assert call_count == 2  # both items were attempted
+
+
+def test_cmd_batch_json_output(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    (batch_dir / "issue-1").mkdir()
+    (batch_dir / "issue-1" / "description.md").write_text("Bug one")
+
+    args = _make_args(config_file, batch_dir, batch=True, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_batch(args)
+
+    assert rc == 0
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert isinstance(data, list)
+    assert len(data) == 1
+    assert data[0]["outcome"] == "created"
+
+
+def test_cmd_batch_dry_run(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    (batch_dir / "issue-1").mkdir()
+    (batch_dir / "issue-1" / "description.md").write_text("Bug one")
+
+    args = _make_args(config_file, batch_dir, batch=True, dry_run=True, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit") as mock_submit,
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_batch(args)
+
+    assert rc == 0
+    mock_submit.assert_not_called()
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data[0]["outcome"] == "dry-run"
+
+
+def test_cmd_batch_not_a_directory(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    not_a_dir = tmp_path / "issue.md"
+    not_a_dir.write_text("bug")
+
+    args = _make_args(config_file, not_a_dir, batch=True)
+
+    with patch("pbi_agent.cli.TelemetryRecorder"):
+        rc = _cmd_batch(args)
+
+    assert rc == 1
+
+
+def test_cmd_batch_empty_directory(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    # No subdirectories
+
+    args = _make_args(config_file, batch_dir, batch=True)
+
+    with patch("pbi_agent.cli.TelemetryRecorder"):
+        rc = _cmd_batch(args)
+
+    assert rc == 1

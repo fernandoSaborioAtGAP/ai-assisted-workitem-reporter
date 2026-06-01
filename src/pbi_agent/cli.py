@@ -4,19 +4,21 @@ Phase 0: --version, --check (config only), --config.
 Phase 1: --check extended with ADO connectivity and path validation.
 Phase 2: positional file input (pbi-report ./issue.md).
 Phase 3: interactive loop, --non-interactive flag, preview step.
-Full flag set (--batch, --dry-run, etc.) added in Phase 8.
+Phase 8: --dry-run, --json, --batch flags, batch mode with per-item reporting.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json as _json
 import logging
 import os
 import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pbi_agent
 import pbi_agent.core as core
@@ -71,12 +73,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Exit non-zero with structured error JSON instead of prompting for missing fields.",
     )
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show draft preview; do not submit to ADO.",
+    )
+    parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Emit raw JSON result to stdout for scripting.",
+    )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
+    )
+    parser.add_argument(
         "input",
         nargs="?",
         type=Path,
         default=None,
         metavar="INPUT",
-        help="Path to a markdown file to report as a PBI.",
+        help="Path to a markdown file or directory to report as a PBI.",
     )
     return parser
 
@@ -94,6 +112,49 @@ def _print_preview(draft_obj: Draft) -> None:
     for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
         print(f"  AC{i}: {criterion}", file=sys.stderr)
     print("--- End Preview ---\n", file=sys.stderr)
+
+
+def _print_submit_result(item: dict[str, Any]) -> None:
+    """Print human-readable submit outcome to stderr."""
+    outcome = item["outcome"]
+    resp = item["response"] or {}
+    if outcome == "created":
+        print(f"✓ Created PBI #{item['pbi_id']}", file=sys.stderr)
+        print(f"  {item['url']}", file=sys.stderr)
+        print(f"  Title: {resp.get('title', '')}", file=sys.stderr)
+    elif outcome == "appended":
+        print(f"✓ Appended to existing PBI #{item['pbi_id']}", file=sys.stderr)
+        print(f"  {item['url']}", file=sys.stderr)
+        print(f"  New info added: {resp.get('comment_added', '')}", file=sys.stderr)
+    else:  # no-op
+        print(f"— No action taken (duplicate of PBI #{item['pbi_id']})", file=sys.stderr)
+        print(f"  {item['url']}", file=sys.stderr)
+        print(f"  Reason: {resp.get('reason', '')}", file=sys.stderr)
+
+
+def _print_batch_report(results: list[dict[str, Any]]) -> None:
+    """Print batch summary table per DESIGN §11.1."""
+    total = len(results)
+    print(f"\nBatch processed {total} item{'s' if total != 1 else ''}:", file=sys.stderr)
+    for item in results:
+        outcome = item["outcome"]
+        pbi_id = f"#{item['pbi_id']}" if item["pbi_id"] is not None else "—"
+        name = Path(item["path"]).name
+        if outcome == "failed":
+            reason = item["error"] or "unknown error"
+            print(
+                f"  ✗ {'failed':<12}  {pbi_id:<10}  ({name})  reason: {reason}",
+                file=sys.stderr,
+            )
+        else:
+            label_map = {
+                "created": "created",
+                "appended": "appended",
+                "no-op": "no-op",
+                "dry-run": "dry-run",
+            }
+            label = label_map.get(outcome, outcome)
+            print(f"  ✓ {label:<12}  {pbi_id:<10}  ({name})", file=sys.stderr)
 
 
 async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
@@ -257,38 +318,48 @@ def _cmd_check(config_path: Path | None) -> int:
     return 0
 
 
-def _cmd_report(
+def _process_one(
     input_path: Path,
-    config_path: Path | None,
-    non_interactive: bool = False,
-) -> int:
-    """Parse a file, extract and validate fields, then create a PBI. Return exit code."""
-    import json as _json
+    cfg: AgentConfig,
+    recorder: TelemetryRecorder,
+    *,
+    non_interactive: bool,
+    dry_run: bool,
+    show_preview: bool = True,
+) -> dict[str, Any]:
+    """Process one input path through draft + optional submit.
 
-    try:
-        cfg = load_config(config_path)
-    except ConfigError as exc:
-        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
-        return 1
-
-    invocation_id = str(uuid.uuid4())
-    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
-    recorder = TelemetryRecorder(invocation_id, tel_path)
+    Returns a result dict:
+        path       — str of input_path
+        outcome    — "created" | "appended" | "no-op" | "dry-run" | "failed"
+        pbi_id     — int | None
+        url        — str | None
+        error      — str | None (human-readable failure reason)
+        needs_info — dict | None (structured needs_info payload for non-interactive failures)
+        draft      — dict | None (DraftResponse.model_dump() for dry-run)
+        response   — dict | None (SubmitResponse.model_dump() for submit outcomes)
+    """
+    path_str = str(input_path)
+    _fail: dict[str, Any] = {
+        "path": path_str,
+        "outcome": "failed",
+        "pbi_id": None,
+        "url": None,
+        "error": None,
+        "needs_info": None,
+        "draft": None,
+        "response": None,
+    }
 
     try:
         parsed = parse_input(input_path)
     except FileNotFoundError as exc:
-        print(f"pbi-report: {exc}", file=sys.stderr)
-        return 1
+        return {**_fail, "error": str(exc)}
 
     if not parsed.text_content and not parsed.attachment_paths:
-        print("pbi-report: input is empty", file=sys.stderr)
-        return 1
+        return {**_fail, "error": "input is empty"}
 
-    # accumulated_text grows if the user provides additional context interactively
     accumulated_text: list[str] = parsed.text_content
-    # Attachments are uploaded only on the first draft() call; URLs get injected into
-    # accumulated_text so subsequent calls reuse them without re-uploading.
     pending_attachments: list[Path] | None = parsed.attachment_paths or None
     first_pass = True
 
@@ -301,13 +372,10 @@ def _cmd_report(
                 recorder=recorder,
             )
         except PbiAgentError as exc:
-            print(f"pbi-report: {exc}", file=sys.stderr)
-            print("pbi-report: PBI was NOT created.", file=sys.stderr)
-            return 1
+            return {**_fail, "error": str(exc)}
         finally:
             first_pass = False
 
-        # Surface non-blocking warnings regardless of status
         for warning in draft_response.warnings:
             print(f"  Warning ({warning.field}): {warning.message}", file=sys.stderr)
 
@@ -316,13 +384,12 @@ def _cmd_report(
 
         # status == "needs_info"
         if non_interactive:
-            error_payload = {
+            payload = {
                 "status": "needs_info",
                 "missing": [m.model_dump() for m in draft_response.missing],
                 "warnings": [w.model_dump() for w in draft_response.warnings],
             }
-            print(_json.dumps(error_payload, indent=2))
-            return 1
+            return {**_fail, "error": "draft is incomplete (needs_info)", "needs_info": payload}
 
         # Interactive: prompt the user for each missing field
         print("\nSome fields need clarification:", file=sys.stderr)
@@ -332,41 +399,150 @@ def _cmd_report(
             try:
                 answer = input("> ").strip()
             except (EOFError, KeyboardInterrupt):
-                print("\npbi-report: cancelled", file=sys.stderr)
-                return 1
+                return {**_fail, "error": "cancelled"}
             if answer:
                 user_answers.append(f"Additional information for {missing.field}: {answer}")
 
         if not user_answers:
-            print("pbi-report: no answers provided, aborting.", file=sys.stderr)
-            return 1
+            return {**_fail, "error": "no answers provided, aborting"}
 
         accumulated_text = [*accumulated_text, "\n\n".join(user_answers)]
 
-    # Draft is ready — show preview (required per DESIGN §8.5) then submit
     assert draft_response.draft is not None
-    _print_preview(draft_response.draft)
+
+    if show_preview:
+        _print_preview(draft_response.draft)
+
+    if dry_run:
+        return {
+            "path": path_str,
+            "outcome": "dry-run",
+            "pbi_id": None,
+            "url": None,
+            "error": None,
+            "needs_info": None,
+            "draft": draft_response.model_dump(),
+            "response": None,
+        }
 
     try:
         result = core.submit(draft_response.draft, config=cfg, recorder=recorder)
     except PbiAgentError as exc:
-        print(f"pbi-report: {exc}", file=sys.stderr)
-        print("pbi-report: PBI was NOT created.", file=sys.stderr)
+        return {**_fail, "error": str(exc)}
+
+    outcome_map = {
+        "created": "created",
+        "appended_to_existing": "appended",
+        "no_action_existing_covers_it": "no-op",
+    }
+    outcome = outcome_map.get(result.status, result.status)
+
+    return {
+        "path": path_str,
+        "outcome": outcome,
+        "pbi_id": result.pbi_id,
+        "url": result.url,
+        "error": None,
+        "needs_info": None,
+        "draft": None,
+        "response": result.model_dump(),
+    }
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    """Single-item report. Return exit code."""
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
         return 1
 
-    if result.status == "created":
-        print(f"✓ Created PBI #{result.pbi_id}", file=sys.stderr)
-        print(f"  {result.url}", file=sys.stderr)
-        print(f"  Title: {result.title}", file=sys.stderr)
-    elif result.status == "appended_to_existing":
-        print(f"✓ Appended to existing PBI #{result.pbi_id}", file=sys.stderr)
-        print(f"  {result.url}", file=sys.stderr)
-        print(f"  New info added: {result.comment_added}", file=sys.stderr)
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    item = _process_one(
+        args.input,
+        cfg,
+        recorder,
+        non_interactive=args.non_interactive,
+        dry_run=args.dry_run,
+        show_preview=not args.json_output,
+    )
+
+    if item["outcome"] == "failed":
+        if item["needs_info"] is not None:
+            # Non-interactive mode: always print structured JSON to stdout (for scripting)
+            print(_json.dumps(item["needs_info"], indent=2))
+        elif args.json_output:
+            print(
+                _json.dumps(
+                    {"status": "failed", "path": item["path"], "error": item["error"]}, indent=2
+                )
+            )
+        else:
+            print(f"pbi-report: {item['error']}", file=sys.stderr)
+            print("pbi-report: PBI was NOT created.", file=sys.stderr)
+        return 1
+
+    if item["outcome"] == "dry-run":
+        if args.json_output:
+            print(_json.dumps(item["draft"], indent=2))
+        else:
+            # Preview was already shown by _process_one (show_preview=True in non-json mode)
+            print("Dry run complete. PBI was NOT submitted.", file=sys.stderr)
+        return 0
+
+    # Success: created | appended | no-op
+    assert item["response"] is not None
+    if args.json_output:
+        print(_json.dumps(item["response"], indent=2))
     else:
-        print(f"— No action taken (duplicate of PBI #{result.pbi_id})", file=sys.stderr)
-        print(f"  {result.url}", file=sys.stderr)
-        print(f"  Reason: {result.reason}", file=sys.stderr)
+        _print_submit_result(item)
     return 0
+
+
+def _cmd_batch(args: argparse.Namespace) -> int:
+    """Batch mode: process each subdirectory of INPUT as one PBI. Return exit code."""
+    batch_dir = args.input
+    if not batch_dir.is_dir():
+        print(f"pbi-report: --batch requires a directory, got: {batch_dir}", file=sys.stderr)
+        return 1
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    subdirs = sorted(p for p in batch_dir.iterdir() if p.is_dir())
+    if not subdirs:
+        print(f"pbi-report: no subdirectories found in {batch_dir}", file=sys.stderr)
+        return 1
+
+    results: list[dict[str, Any]] = []
+    for subdir in subdirs:
+        invocation_id = str(uuid.uuid4())
+        tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+        recorder = TelemetryRecorder(invocation_id, tel_path)
+
+        item = _process_one(
+            subdir,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=args.dry_run,
+            show_preview=False,
+        )
+        results.append(item)
+
+    if args.json_output:
+        print(_json.dumps(results, indent=2))
+    else:
+        _print_batch_report(results)
+
+    failed_count = sum(1 for r in results if r["outcome"] == "failed")
+    return 1 if failed_count else 0
 
 
 def main() -> None:
@@ -377,11 +553,14 @@ def main() -> None:
     if args.check:
         sys.exit(_cmd_check(args.config))
 
-    if args.input:
-        sys.exit(_cmd_report(args.input, args.config, non_interactive=args.non_interactive))
+    if args.input is None:
+        parser.print_help(sys.stderr)
+        sys.exit(0)
 
-    parser.print_help(sys.stderr)
-    sys.exit(0)
+    if args.batch:
+        sys.exit(_cmd_batch(args))
+
+    sys.exit(_cmd_report(args))
 
 
 if __name__ == "__main__":
