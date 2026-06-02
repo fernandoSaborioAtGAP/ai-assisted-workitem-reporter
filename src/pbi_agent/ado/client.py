@@ -149,7 +149,7 @@ class AdoClient:
                     attempt_5xx += 1
                     continue
 
-                if status in (401, 403):
+                if status in (401, 403) or status in range(300, 400):
                     raise AdoAuthError(status, response.text)
 
                 if status == 404:
