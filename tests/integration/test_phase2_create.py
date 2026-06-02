@@ -285,8 +285,8 @@ def test_cli_report_creates_pbi(
 
     assert exit_code == 0
     captured = capsys.readouterr()
-    assert "Created PBI #88001" in captured.err
-    assert "88001" in captured.err
+    assert "Created PBI #88001" in captured.out
+    assert "88001" in captured.out
 
 
 @respx.mock

@@ -129,11 +129,8 @@ def test_batch_all_succeed(
     assert call_count == 3
 
     captured = capsys.readouterr()
-    assert "Batch processed 3 items" in captured.err
-    assert "created" in captured.err
-    assert "issue-a" in captured.err
-    assert "issue-b" in captured.err
-    assert "issue-c" in captured.err
+    assert "3 processed" in captured.out
+    assert "3 created" in captured.out
 
 
 # ── Batch: partial failure ────────────────────────────────────────────────────
@@ -180,8 +177,8 @@ def test_batch_partial_failure_exit_1(
     assert len(dirs_processed) == 3  # all three were attempted
 
     captured = capsys.readouterr()
-    assert "failed" in captured.err
-    assert "Batch processed 3 items" in captured.err
+    assert "failed" in captured.out
+    assert "3 processed" in captured.out
 
 
 # ── Batch: JSON output ────────────────────────────────────────────────────────

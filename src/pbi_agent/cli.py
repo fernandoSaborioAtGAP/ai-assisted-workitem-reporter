@@ -35,14 +35,41 @@ from pbi_agent.models import AgentConfig, Draft
 from pbi_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 
 
-def _setup_logging() -> None:
-    level_name = os.environ.get("PBI_AGENT_LOG_LEVEL", "INFO").upper()
-    level = getattr(logging, level_name, logging.INFO)
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=level,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+def _setup_logging(debug: bool = False) -> None:
+    if debug:
+        level_name = os.environ.get("PBI_AGENT_LOG_LEVEL", "DEBUG").upper()
+        level = getattr(logging, level_name, logging.DEBUG)
+        logging.basicConfig(
+            stream=sys.stderr,
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+        logging.root.setLevel(level)
+        logging.getLogger("pbi_agent").setLevel(level)
+    else:
+        level_name = os.environ.get("PBI_AGENT_LOG_LEVEL", "WARNING").upper()
+        level = getattr(logging, level_name, logging.WARNING)
+        logging.basicConfig(
+            stream=sys.stderr,
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+        logging.root.setLevel(level)
+        # Route pbi_agent.* to a NullHandler and cut off propagation so that
+        # any subsequent setLevel(INFO) calls by third-party libraries cannot
+        # resurrect suppressed records.
+        _pbi = logging.getLogger("pbi_agent")
+        _pbi.addHandler(logging.NullHandler())
+        _pbi.propagate = False
+        for noisy in (
+            "httpx",
+            "sentence_transformers",
+            "transformers",
+            "huggingface_hub",
+            "huggingface_hub.utils._http",
+        ):
+            logging.getLogger(noisy).setLevel(logging.ERROR)
+        os.environ.setdefault("TQDM_DISABLE", "1")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -89,6 +116,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
     )
     parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable verbose logging (HTTP calls, model traces, etc.).",
+    )
+    parser.add_argument(
         "input",
         nargs="?",
         type=Path,
@@ -115,46 +147,65 @@ def _print_preview(draft_obj: Draft) -> None:
 
 
 def _print_submit_result(item: dict[str, Any]) -> None:
-    """Print human-readable submit outcome to stderr."""
+    """Print human-readable submit outcome to stdout."""
     outcome = item["outcome"]
     resp = item["response"] or {}
     if outcome == "created":
-        print(f"✓ Created PBI #{item['pbi_id']}", file=sys.stderr)
-        print(f"  {item['url']}", file=sys.stderr)
-        print(f"  Title: {resp.get('title', '')}", file=sys.stderr)
+        print(f"✓ Created PBI #{item['pbi_id']}")
+        print(f"  {item['url']}")
+        print(f"  Title: {resp.get('title', '')}")
     elif outcome == "appended":
-        print(f"✓ Appended to existing PBI #{item['pbi_id']}", file=sys.stderr)
-        print(f"  {item['url']}", file=sys.stderr)
-        print(f"  New info added: {resp.get('comment_added', '')}", file=sys.stderr)
+        print(f"✓ Appended to existing PBI #{item['pbi_id']}")
+        print(f"  {item['url']}")
+        print(f"  New info added: {resp.get('comment_added', '')}")
     else:  # no-op
-        print(f"— No action taken (duplicate of PBI #{item['pbi_id']})", file=sys.stderr)
-        print(f"  {item['url']}", file=sys.stderr)
-        print(f"  Reason: {resp.get('reason', '')}", file=sys.stderr)
+        print(f"— No action taken (duplicate of PBI #{item['pbi_id']})")
+        print(f"  {item['url']}")
+        print(f"  Reason: {resp.get('reason', '')}")
 
 
 def _print_batch_report(results: list[dict[str, Any]]) -> None:
-    """Print batch summary table per DESIGN §11.1."""
-    total = len(results)
-    print(f"\nBatch processed {total} item{'s' if total != 1 else ''}:", file=sys.stderr)
+    """Print batch summary table to stdout."""
+    col_outcome = 11
+    col_id = 10
+    col_title = 60
+
+    header = f"{'Outcome':<{col_outcome}}  {'PBI ID':<{col_id}}  Title"
+    sep = f"{'-' * col_outcome}  {'-' * col_id}  {'-' * col_title}"
+    print()
+    print(header)
+    print(sep)
+
+    counts: dict[str, int] = {"created": 0, "appended": 0, "no-op": 0, "dry-run": 0, "failed": 0}
+
     for item in results:
         outcome = item["outcome"]
+        counts[outcome] = counts.get(outcome, 0) + 1
         pbi_id = f"#{item['pbi_id']}" if item["pbi_id"] is not None else "—"
-        name = Path(item["path"]).name
+        resp = item["response"] or {}
         if outcome == "failed":
-            reason = item["error"] or "unknown error"
-            print(
-                f"  ✗ {'failed':<12}  {pbi_id:<10}  ({name})  reason: {reason}",
-                file=sys.stderr,
+            title = item["error"] or Path(item["path"]).name
+        elif outcome == "dry-run":
+            draft = item.get("draft") or {}
+            title = (
+                draft.get("title", Path(item["path"]).name)
+                if isinstance(draft, dict)
+                else Path(item["path"]).name
             )
         else:
-            label_map = {
-                "created": "created",
-                "appended": "appended",
-                "no-op": "no-op",
-                "dry-run": "dry-run",
-            }
-            label = label_map.get(outcome, outcome)
-            print(f"  ✓ {label:<12}  {pbi_id:<10}  ({name})", file=sys.stderr)
+            title = resp.get("title", Path(item["path"]).name)
+        if len(title) > col_title:
+            title = title[: col_title - 1] + "…"
+        print(f"{outcome:<{col_outcome}}  {pbi_id:<{col_id}}  {title}")
+
+    total = len(results)
+    summary_parts = []
+    for label in ("created", "appended", "no-op", "dry-run", "failed"):
+        n = counts.get(label, 0)
+        if n:
+            summary_parts.append(f"{n} {label}")
+    print(sep)
+    print(f"{total} processed — {', '.join(summary_parts) if summary_parts else 'none'}")
 
 
 async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
@@ -461,6 +512,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
     tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
     recorder = TelemetryRecorder(invocation_id, tel_path)
 
+    if not args.json_output:
+        print("Processing…", file=sys.stderr)
+
     item = _process_one(
         args.input,
         cfg,
@@ -546,9 +600,9 @@ def _cmd_batch(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    _setup_logging()
     parser = _build_parser()
     args = parser.parse_args()
+    _setup_logging(debug=args.debug)
 
     if args.check:
         sys.exit(_cmd_check(args.config))
