@@ -247,7 +247,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
     area_path = cfg.defaults.area_path
     try:
         await validate_area_path(client, area_path)
-        print(f"  ✓ area_path '{area_path}' exists", file=sys.stderr)
+        print(f"  [OK] area_path '{area_path}' exists", file=sys.stderr)
         recorder.record(
             "check",
             outcome="ok",
@@ -285,7 +285,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
     iter_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     try:
         await validate_iteration_path(client, iteration_path)
-        print(f"  ✓ iteration_path '{iteration_path}' exists", file=sys.stderr)
+        print(f"  [OK] iteration_path '{iteration_path}' exists", file=sys.stderr)
         recorder.record(
             "check",
             outcome="ok",
@@ -324,7 +324,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
                     error_class="WrongParentType",
                 )
             else:
-                print(f"  ✓ parent_id {parent_id} is a Feature", file=sys.stderr)
+                print(f"  [OK] parent_id {parent_id} is a Feature", file=sys.stderr)
                 recorder.record(
                     "check",
                     outcome="ok",
@@ -366,7 +366,7 @@ def _cmd_check(config_path: Path | None) -> int:
 
     if errors:
         for err in errors:
-            print(f"  ✗ {err}", file=sys.stderr)
+            print(f"  [FAIL] {err}", file=sys.stderr)
         return 1
 
     print("All checks passed.", file=sys.stderr)
@@ -518,8 +518,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
     recorder = TelemetryRecorder(invocation_id, tel_path)
 
-    if not args.json_output:
-        print("Processing…", file=sys.stderr)
+    print("Processing...", file=sys.stderr)
 
     item = _process_one(
         args.input,
@@ -541,12 +540,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 for m in payload["missing"]:
-                    print(f"  • {m['field']}", file=sys.stderr)
+                    print(f"  - {m['field']}", file=sys.stderr)
                     print(f"    {m['reason']}", file=sys.stderr)
                 if payload["warnings"]:
                     print("\nWarnings:", file=sys.stderr)
                     for w in payload["warnings"]:
-                        print(f"  • {w}", file=sys.stderr)
+                        print(f"  - {w}", file=sys.stderr)
                 print("\npbi-report: PBI was NOT created.", file=sys.stderr)
         elif args.json_output:
             print(

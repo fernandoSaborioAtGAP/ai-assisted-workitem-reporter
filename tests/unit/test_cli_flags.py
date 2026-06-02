@@ -459,6 +459,33 @@ def test_cmd_report_json_success(
     assert data["pbi_id"] == 12345
 
 
+def test_cmd_report_json_processing_message_goes_to_stderr(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """TC-JSON-03: --json must not silence the progress message on stderr."""
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    args = _make_args(config_file, input_file, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "Processing" in captured.err
+    json.loads(captured.out)
+
+
 def test_cmd_report_non_interactive_json_needs_info_prints_json(
     config_file: Path,
     tmp_path: Path,
