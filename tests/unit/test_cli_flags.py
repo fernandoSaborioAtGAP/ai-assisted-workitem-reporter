@@ -148,6 +148,41 @@ def test_process_one_dry_run_returns_draft_data(
     assert result["draft"]["draft"]["title"] is not None
 
 
+def test_process_one_dry_run_preview_lists_attachments(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    input_dir = tmp_path / "dir-input"
+    input_dir.mkdir()
+    fake_img = input_dir / "screenshot.png"
+    fake_img.write_bytes(b"\x89PNG")
+
+    parsed = _make_parsed_input()
+    parsed.attachment_paths = [fake_img]
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=parsed),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+    ):
+        result = _process_one(
+            input_dir,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=True,
+            show_preview=True,
+        )
+
+    assert result["outcome"] == "dry-run"
+    err = capsys.readouterr().err
+    assert "Attachments:" in err
+    assert "screenshot.png" in err
+
+
 # ── _process_one: needs_info + non_interactive ────────────────────────────────
 
 

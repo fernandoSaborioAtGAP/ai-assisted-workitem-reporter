@@ -131,7 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _print_preview(draft_obj: Draft) -> None:
+def _print_preview(draft_obj: Draft, attachment_paths: list[Path] | None = None) -> None:
     """Print a human-readable preview of the draft to stderr. Required per DESIGN §8.5."""
     print("\n--- Draft Preview ---", file=sys.stderr)
     print(f"  Title:  {draft_obj.title}", file=sys.stderr)
@@ -143,6 +143,10 @@ def _print_preview(draft_obj: Draft) -> None:
         print(f"  Tags:   {', '.join(draft_obj.tags)}", file=sys.stderr)
     for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
         print(f"  AC{i}: {criterion}", file=sys.stderr)
+    if attachment_paths:
+        print("  Attachments:", file=sys.stderr)
+        for p in attachment_paths:
+            print(f"    {p.name}", file=sys.stderr)
     print("--- End Preview ---\n", file=sys.stderr)
 
 
@@ -464,7 +468,7 @@ def _process_one(
     assert draft_response.draft is not None
 
     if show_preview:
-        _print_preview(draft_response.draft)
+        _print_preview(draft_response.draft, attachment_paths=pending_attachments)
 
     if dry_run:
         return {
