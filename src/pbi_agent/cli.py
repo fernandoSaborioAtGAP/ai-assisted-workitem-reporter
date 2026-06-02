@@ -532,8 +532,22 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
     if item["outcome"] == "failed":
         if item["needs_info"] is not None:
-            # Non-interactive mode: always print structured JSON to stdout (for scripting)
-            print(_json.dumps(item["needs_info"], indent=2))
+            if args.json_output:
+                print(_json.dumps(item["needs_info"], indent=2))
+            else:
+                payload = item["needs_info"]
+                print(
+                    "pbi-report: Input is incomplete — the following fields are missing:\n",
+                    file=sys.stderr,
+                )
+                for m in payload["missing"]:
+                    print(f"  • {m['field']}", file=sys.stderr)
+                    print(f"    {m['reason']}", file=sys.stderr)
+                if payload["warnings"]:
+                    print("\nWarnings:", file=sys.stderr)
+                    for w in payload["warnings"]:
+                        print(f"  • {w}", file=sys.stderr)
+                print("\npbi-report: PBI was NOT created.", file=sys.stderr)
         elif args.json_output:
             print(
                 _json.dumps(

@@ -459,7 +459,37 @@ def test_cmd_report_json_success(
     assert data["pbi_id"] == 12345
 
 
-def test_cmd_report_non_interactive_needs_info_prints_json(
+def test_cmd_report_non_interactive_json_needs_info_prints_json(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("vague")
+
+    needs_info = DraftResponse(
+        status="needs_info",
+        missing=[MissingField(field="title", reason="unclear", prompt="What's the title?")],
+    )
+
+    args = _make_args(config_file, input_file, non_interactive=True, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
+        patch("pbi_agent.cli.core.draft", return_value=needs_info),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 1
+
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "needs_info"
+    assert len(data["missing"]) == 1
+
+
+def test_cmd_report_non_interactive_needs_info_human_readable(
     config_file: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -484,9 +514,9 @@ def test_cmd_report_non_interactive_needs_info_prints_json(
     assert rc == 1
 
     captured = capsys.readouterr()
-    data = json.loads(captured.out)
-    assert data["status"] == "needs_info"
-    assert len(data["missing"]) == 1
+    assert captured.out == ""
+    assert "Input is incomplete" in captured.err
+    assert "title" in captured.err
 
 
 def test_cmd_report_failure_json_mode(
