@@ -408,6 +408,8 @@ def _process_one(
         return {**_fail, "error": str(exc)}
 
     if not parsed.text_content and not parsed.attachment_paths:
+        if input_path.is_dir():
+            return {**_fail, "error": "no valid input files found in directory"}
         return {**_fail, "error": "input is empty"}
 
     accumulated_text: list[str] = parsed.text_content

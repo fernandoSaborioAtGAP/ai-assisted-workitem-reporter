@@ -80,7 +80,9 @@ def parse_input(path: Path) -> ParsedInput:
                 continue
             kind = _classify_file(child)
             if kind == "text":
-                text_parts.append(child.read_text(encoding="utf-8", errors="replace"))
+                text = child.read_text(encoding="utf-8", errors="replace")
+                if text.strip():
+                    text_parts.append(text)
             elif kind == "code":
                 text_parts.append(_format_as_code_block(child))
             elif kind in ("image", "binary"):

@@ -137,6 +137,16 @@ class TestParseInputDirectory:
         result = parse_input(tmp_path)
         assert result == ParsedInput()
 
+    def test_gitkeep_placeholder_ignored(self, tmp_path: Path) -> None:
+        (tmp_path / ".gitkeep").write_text("")
+        result = parse_input(tmp_path)
+        assert result == ParsedInput()
+
+    def test_whitespace_only_text_file_ignored(self, tmp_path: Path) -> None:
+        (tmp_path / "placeholder.md").write_text("   \n\t\n")
+        result = parse_input(tmp_path)
+        assert result == ParsedInput()
+
     def test_classifies_md_and_cs_and_log(self, tmp_path: Path) -> None:
         (tmp_path / "desc.md").write_text("# Issue\nDescription here.")
         (tmp_path / "code.cs").write_text("class A {}")

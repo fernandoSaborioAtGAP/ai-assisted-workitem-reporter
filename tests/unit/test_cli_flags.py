@@ -318,6 +318,28 @@ def test_process_one_empty_input_fails(tmp_path: Path) -> None:
     assert "empty" in (result["error"] or "")
 
 
+def test_process_one_empty_dir_reports_directory_error(tmp_path: Path) -> None:
+    empty_parsed = MagicMock()
+    empty_parsed.text_content = []
+    empty_parsed.attachment_paths = []
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with patch("pbi_agent.cli.parse_input", return_value=empty_parsed):
+        result = _process_one(
+            tmp_path,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "failed"
+    assert "directory" in (result["error"] or "")
+
+
 def test_process_one_pbi_agent_error_fails(
     tmp_path: Path,
 ) -> None:
