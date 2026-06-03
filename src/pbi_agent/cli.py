@@ -495,8 +495,8 @@ def _process_one(
 
     outcome_map = {
         "created": "created",
-        "appended_to_existing": "appended",
-        "no_action_existing_covers_it": "no-op",
+        "duplicate_appended": "appended",
+        "duplicate_no_new_info": "no-op",
     }
     outcome = outcome_map.get(result.status, result.status)
 

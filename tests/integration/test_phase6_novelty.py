@@ -114,7 +114,7 @@ def test_submit_strong_match_appended(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
-    assert result.status == "appended_to_existing"
+    assert result.status == "duplicate_appended"
     assert result.pbi_id == STRONG_ID
     assert result.similarity == pytest.approx(0.95)
     assert result.comment_added == "Crash also happens on the dashboard screen."
@@ -139,7 +139,7 @@ def test_submit_strong_match_no_action(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
-    assert result.status == "no_action_existing_covers_it"
+    assert result.status == "duplicate_no_new_info"
     assert result.pbi_id == STRONG_ID
     assert result.similarity == pytest.approx(0.95)
 

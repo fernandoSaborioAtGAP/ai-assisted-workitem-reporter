@@ -261,7 +261,7 @@ def test_process_one_submit_appended(
     input_file.write_text("bug description")
 
     appended = SubmitResponseAppended(
-        status="appended_to_existing",
+        status="duplicate_appended",
         pbi_id=999,
         url="https://dev.azure.com/x",
         similarity=0.9,
@@ -297,7 +297,7 @@ def test_process_one_submit_no_op(
     input_file.write_text("bug description")
 
     no_op = SubmitResponseNoAction(
-        status="no_action_existing_covers_it",
+        status="duplicate_no_new_info",
         pbi_id=777,
         url="https://dev.azure.com/x",
         similarity=0.95,

@@ -338,8 +338,8 @@ Eight vertical slices. Each produces a runnable agent.
 **Reference**: DESIGN §9.3, §10.6
 
 **Definition of done**:
-- Re-submitting an existing issue with new info results in `appended_to_existing`
-- Re-submitting with no new info results in `no_action_existing_covers_it`
+- Re-submitting an existing issue with new info results in `duplicate_appended`
+- Re-submitting with no new info results in `duplicate_no_new_info`
 - Novelty judge prompt lives in `prompts/novelty_judge.md`
 - Novelty judge uses `claude-sonnet-4-6` (from `[llm].novelty_judge_model`) — small structured judgment, no need for Opus
 - Novelty judge failure (LLM error) defaults to *create new* and logs the failure (DESIGN §12)

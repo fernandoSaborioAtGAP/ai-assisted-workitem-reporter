@@ -96,7 +96,7 @@ class SubmitResponseCreated(BaseModel):
 
 
 class SubmitResponseAppended(BaseModel):
-    status: Literal["appended_to_existing"]
+    status: Literal["duplicate_appended"]
     pbi_id: int
     url: str
     similarity: float
@@ -104,7 +104,7 @@ class SubmitResponseAppended(BaseModel):
 
 
 class SubmitResponseNoAction(BaseModel):
-    status: Literal["no_action_existing_covers_it"]
+    status: Literal["duplicate_no_new_info"]
     pbi_id: int
     url: str
     similarity: float

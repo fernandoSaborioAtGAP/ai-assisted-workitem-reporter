@@ -426,7 +426,7 @@ One of three shapes depending on duplicate-detection outcome:
 
 ```json
 {
-  "status": "appended_to_existing",
+  "status": "duplicate_appended",
   "pbi_id": 787869,
   "url": "...",
   "similarity": 0.91,
@@ -436,7 +436,7 @@ One of three shapes depending on duplicate-detection outcome:
 
 ```json
 {
-  "status": "no_action_existing_covers_it",
+  "status": "duplicate_no_new_info",
   "pbi_id": 787869,
   "url": "...",
   "similarity": 0.93,
@@ -540,7 +540,7 @@ Output:
   { adds_new_info: bool, new_info_summary: string | null }
 ```
 
-If `adds_new_info == true`, the agent appends `new_info_summary` to the existing PBI's Discussion section (`System.History` field) and returns `appended_to_existing`. Otherwise it returns `no_action_existing_covers_it`.
+If `adds_new_info == true`, the agent appends `new_info_summary` to the existing PBI's Discussion section (`System.History` field) and returns `duplicate_appended`. Otherwise it returns `duplicate_no_new_info`.
 
 ### 9.4 Caching (documented, not implemented in v1)
 

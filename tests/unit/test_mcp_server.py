@@ -118,7 +118,7 @@ def test_pbi_submit_appended_shape():
     from pbi_agent.mcp_server import pbi_submit
 
     response = SubmitResponseAppended(
-        status="appended_to_existing",
+        status="duplicate_appended",
         pbi_id=787869,
         url="https://dev.azure.com/org/proj/_workitems/edit/787869",
         similarity=0.91,
@@ -127,7 +127,7 @@ def test_pbi_submit_appended_shape():
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
         result = pbi_submit(_sample_draft().model_dump())
 
-    assert result["status"] == "appended_to_existing"
+    assert result["status"] == "duplicate_appended"
     assert result["pbi_id"] == 787869
     assert result["similarity"] == pytest.approx(0.91)
     assert result["comment_added"] == "New occurrence: also crashes on network timeout"
@@ -137,7 +137,7 @@ def test_pbi_submit_no_action_shape():
     from pbi_agent.mcp_server import pbi_submit
 
     response = SubmitResponseNoAction(
-        status="no_action_existing_covers_it",
+        status="duplicate_no_new_info",
         pbi_id=787869,
         url="https://dev.azure.com/org/proj/_workitems/edit/787869",
         similarity=0.93,
@@ -146,7 +146,7 @@ def test_pbi_submit_no_action_shape():
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
         result = pbi_submit(_sample_draft().model_dump())
 
-    assert result["status"] == "no_action_existing_covers_it"
+    assert result["status"] == "duplicate_no_new_info"
     assert result["reason"] == "All information already documented in the existing PBI."
     assert result["similarity"] == pytest.approx(0.93)
 

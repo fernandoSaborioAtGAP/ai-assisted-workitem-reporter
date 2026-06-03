@@ -310,7 +310,7 @@ def submit(
                     "append", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200
                 )
                 return SubmitResponseAppended(
-                    status="appended_to_existing",
+                    status="duplicate_appended",
                     pbi_id=top.id,
                     url=top.url,
                     similarity=top.similarity,
@@ -319,7 +319,7 @@ def submit(
             else:
                 recorder.record("no_action", outcome="ok", ts_start=ts_start, ts_end=ts_end)
                 return SubmitResponseNoAction(
-                    status="no_action_existing_covers_it",
+                    status="duplicate_no_new_info",
                     pbi_id=top.id,
                     url=top.url,
                     similarity=top.similarity,

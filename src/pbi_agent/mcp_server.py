@@ -72,7 +72,7 @@ def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
 
     Input must be a Draft dict from a previous pbi_draft call with status
     'ready'.  Returns SubmitResponse with status 'created',
-    'appended_to_existing', or 'no_action_existing_covers_it'.
+    'duplicate_appended', or 'duplicate_no_new_info'.
     """
     config, recorder = _ctx()
     draft_obj = Draft.model_validate(draft)
