@@ -13,7 +13,8 @@ import logging
 import os
 import sys
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import cast
 
@@ -32,7 +33,29 @@ from .telemetry import TelemetryRecorder, resolve_telemetry_path
 
 logger = logging.getLogger(__name__)
 
-mcp = FastMCP("pbi-agent")
+
+@asynccontextmanager
+async def _lifespan(server: FastMCP) -> AsyncIterator[None]:
+    try:
+        config = load_config()
+    except Exception as exc:
+        logger.warning("Skipping embedding pre-warm: config unavailable (%s)", exc)
+        yield
+        return
+    from pbi_agent.embeddings import make_embedding_provider
+
+    print(
+        "pbi-agent: pre-loading embedding model (first run may download ~175 MB)...",
+        file=sys.stderr,
+        flush=True,
+    )
+    embedding = make_embedding_provider(config.embedding)
+    await anyio.to_thread.run_sync(lambda: embedding.embed(["warmup"]))
+    print("pbi-agent: embedding model ready", file=sys.stderr, flush=True)
+    yield
+
+
+mcp = FastMCP("pbi-agent", lifespan=_lifespan)
 
 
 def _ctx() -> tuple[AgentConfig, TelemetryRecorder]:
