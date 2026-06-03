@@ -1,28 +1,32 @@
-# [Bug] Patients module shows a loading spinner that never completes
+# [Bug] Patient list displays outdated records after session login
 
-When navigating to the Patients section after signing in to MosaiQ, the main
-content area displays a spinning indicator indefinitely. The expected patient
-list is never rendered. This problem started appearing after a recent release.
+After signing into MosaiQ and navigating to the Patients section, the patient
+list renders immediately but shows data from a previous session. Records that
+were updated or added since the last login do not appear until the page is
+manually refreshed. This has been reported by multiple clinicians since the
+last deployment.
 
-How to reproduce:
-1. Authenticate in MosaiQ using a clinician credential.
-2. Select "Patients" from the sidebar menu.
-3. Wait and observe the main content area.
+Steps to reproduce:
+1. Update or add a patient record while logged into MosaiQ.
+2. Sign out of MosaiQ.
+3. Sign back in with the same or a different clinician account.
+4. Open the Patients section from the navigation menu.
+5. Observe that the patient list still reflects the state from before step 1.
 
-Expected outcome: the list of patients assigned to the clinician appears within
-a few seconds.
+Expected: the Patients list reflects the current state of patient records
+immediately upon navigating to the section after login.
 
-Actual outcome: a spinner keeps rotating; the patient list never shows up.
-There are no visible error messages. Using browser developer tools reveals a
-504 timeout error on the patients API call.
+Actual: the list shows stale data cached from a prior session. A hard refresh
+(Ctrl+F5) forces the correct data to load.
 
-System details:
-- Application version: 3.14.2
-- Browser used: Chrome 125
+Environment:
+- MosaiQ version: 3.14.2
+- Browser: Edge 124
 - User role: Clinician
 
 Acceptance Criteria:
-- Patient data must load within 5 seconds for clinicians with up to 500
-  assigned patients.
-- Users must see a clear error message if the data cannot be retrieved.
-- Existing patient search capabilities must remain unaffected by the fix.
+- The patient list must reflect up-to-date records within 3 seconds of
+  navigating to the Patients section after a fresh login.
+- No manual page refresh should be required to see current data.
+- The fix must not degrade performance for clinicians managing more than
+  200 patient records.

@@ -158,6 +158,12 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"✓ Created PBI #{item['pbi_id']}")
         print(f"  {item['url']}")
         print(f"  Title: {resp.get('title', '')}")
+        weak = resp.get("weak_matches", [])
+        if weak:
+            print("  Similar existing PBIs found:")
+            for m in weak:
+                print(f"    #{m['id']} (score {m['similarity']:.2f}): {m['title']}")
+                print(f"    {m['url']}")
     elif outcome == "appended":
         print(f"✓ Appended to existing PBI #{item['pbi_id']}")
         print(f"  {item['url']}")
