@@ -43,7 +43,7 @@ def _ctx() -> tuple[AgentConfig, TelemetryRecorder]:
 
 
 @mcp.tool()
-def pbi_draft(
+async def pbi_draft(
     input: str,
     attachments: list[str] | None = None,
     overrides: dict[str, object] | None = None,
@@ -57,18 +57,21 @@ def pbi_draft(
     before calling pbi_submit.
     """
     config, recorder = _ctx()
-    result = core_draft(
-        text_content=[input],
-        attachment_paths=[Path(a) for a in attachments] if attachments else None,
-        config=config,
-        recorder=recorder,
-        overrides=overrides,
+    attachment_paths = [Path(a) for a in attachments] if attachments else None
+    result = await anyio.to_thread.run_sync(
+        lambda: core_draft(
+            text_content=[input],
+            attachment_paths=attachment_paths,
+            config=config,
+            recorder=recorder,
+            overrides=overrides,
+        )
     )
     return result.model_dump()
 
 
 @mcp.tool()
-def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
+async def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
     """Submit a validated draft to Azure DevOps.
 
     Accepts either a bare Draft dict or the full DraftResponse dict returned
@@ -79,19 +82,23 @@ def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
     if "status" in draft and "draft" in draft:
         draft = cast(dict[str, object], draft["draft"])  # unwrap DraftResponse → Draft
     draft_obj = Draft.model_validate(draft)
-    result = core_submit(draft_obj, config=config, recorder=recorder)
+    result = await anyio.to_thread.run_sync(
+        lambda: core_submit(draft_obj, config=config, recorder=recorder)
+    )
     return result.model_dump()
 
 
 @mcp.tool()
-def pbi_search(query: str, scope: str | None = None) -> dict[str, object]:
+async def pbi_search(query: str, scope: str | None = None) -> dict[str, object]:
     """Search for existing PBIs similar to the given query text.
 
     No side effects — read-only.  Returns SearchResponse with a ranked
     list of candidates and their similarity scores.
     """
     config, recorder = _ctx()
-    result = core_search(query, config=config, recorder=recorder, scope=scope)
+    result = await anyio.to_thread.run_sync(
+        lambda: core_search(query, config=config, recorder=recorder, scope=scope)
+    )
     return result.model_dump()
 
 

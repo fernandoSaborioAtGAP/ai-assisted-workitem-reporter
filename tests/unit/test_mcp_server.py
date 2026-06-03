@@ -44,12 +44,12 @@ def _sample_draft() -> Draft:
 # ── pbi_draft ─────────────────────────────────────────────────────────────────
 
 
-def test_pbi_draft_returns_ready_shape():
+async def test_pbi_draft_returns_ready_shape():
     from pbi_agent.mcp_server import pbi_draft
 
     response = DraftResponse(status="ready", draft=_sample_draft())
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
-        result = pbi_draft("Login crashes after 30s idle")
+        result = await pbi_draft("Login crashes after 30s idle")
 
     assert result["status"] == "ready"
     assert result["draft"]["title"] == "[Elekta-Mosaiq][Zero Stubs] Login crash"
@@ -57,7 +57,7 @@ def test_pbi_draft_returns_ready_shape():
     assert "warnings" in result
 
 
-def test_pbi_draft_returns_needs_info_shape():
+async def test_pbi_draft_returns_needs_info_shape():
     from pbi_agent.mcp_server import pbi_draft
 
     response = DraftResponse(
@@ -71,7 +71,7 @@ def test_pbi_draft_returns_needs_info_shape():
         ],
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
-        result = pbi_draft("Something crashed")
+        result = await pbi_draft("Something crashed")
 
     assert result["status"] == "needs_info"
     assert len(result["missing"]) == 1
@@ -79,12 +79,12 @@ def test_pbi_draft_returns_needs_info_shape():
     assert result["missing"][0]["prompt"] == "What needs to be true for this PBI to be done?"
 
 
-def test_pbi_draft_passes_attachments_and_overrides():
+async def test_pbi_draft_passes_attachments_and_overrides():
     from pbi_agent.mcp_server import pbi_draft
 
     response = DraftResponse(status="ready", draft=_sample_draft())
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response) as mock_draft:
-        pbi_draft("text", attachments=["a.png"], overrides={"tags": ["Sprint 3"]})
+        await pbi_draft("text", attachments=["a.png"], overrides={"tags": ["Sprint 3"]})
 
     call_kwargs = mock_draft.call_args
     assert call_kwargs.kwargs["overrides"] == {"tags": ["Sprint 3"]}
@@ -96,7 +96,7 @@ def test_pbi_draft_passes_attachments_and_overrides():
 # ── pbi_submit ────────────────────────────────────────────────────────────────
 
 
-def test_pbi_submit_created_shape():
+async def test_pbi_submit_created_shape():
     from pbi_agent.mcp_server import pbi_submit
 
     response = SubmitResponseCreated(
@@ -106,7 +106,7 @@ def test_pbi_submit_created_shape():
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
-        result = pbi_submit(_sample_draft().model_dump())
+        result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "created"
     assert result["pbi_id"] == 791987
@@ -114,7 +114,7 @@ def test_pbi_submit_created_shape():
     assert "weak_matches" in result
 
 
-def test_pbi_submit_appended_shape():
+async def test_pbi_submit_appended_shape():
     from pbi_agent.mcp_server import pbi_submit
 
     response = SubmitResponseAppended(
@@ -125,7 +125,7 @@ def test_pbi_submit_appended_shape():
         comment_added="New occurrence: also crashes on network timeout",
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
-        result = pbi_submit(_sample_draft().model_dump())
+        result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "duplicate_appended"
     assert result["pbi_id"] == 787869
@@ -133,7 +133,7 @@ def test_pbi_submit_appended_shape():
     assert result["comment_added"] == "New occurrence: also crashes on network timeout"
 
 
-def test_pbi_submit_no_action_shape():
+async def test_pbi_submit_no_action_shape():
     from pbi_agent.mcp_server import pbi_submit
 
     response = SubmitResponseNoAction(
@@ -144,14 +144,14 @@ def test_pbi_submit_no_action_shape():
         reason="All information already documented in the existing PBI.",
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
-        result = pbi_submit(_sample_draft().model_dump())
+        result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "duplicate_no_new_info"
     assert result["reason"] == "All information already documented in the existing PBI."
     assert result["similarity"] == pytest.approx(0.93)
 
 
-def test_pbi_submit_accepts_draft_response_dict():
+async def test_pbi_submit_accepts_draft_response_dict():
     """pbi_submit must accept the full DraftResponse dict that pbi_draft returns."""
     from pbi_agent.mcp_server import pbi_submit
 
@@ -167,7 +167,7 @@ def test_pbi_submit_accepts_draft_response_dict():
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
-        result = pbi_submit(draft_response_dict)
+        result = await pbi_submit(draft_response_dict)
 
     assert result["status"] == "created"
     assert result["pbi_id"] == 791987
@@ -176,7 +176,7 @@ def test_pbi_submit_accepts_draft_response_dict():
 # ── pbi_search ────────────────────────────────────────────────────────────────
 
 
-def test_pbi_search_returns_search_response_shape():
+async def test_pbi_search_returns_search_response_shape():
     from pbi_agent.mcp_server import pbi_search
 
     response = SearchResponse(
@@ -197,7 +197,7 @@ def test_pbi_search_returns_search_response_shape():
         ],
     )
     with _mock_ctx(), patch("pbi_agent.mcp_server.core_search", return_value=response):
-        result = pbi_search("login crash timeout")
+        result = await pbi_search("login crash timeout")
 
     assert result["query"] == "login crash timeout"
     assert len(result["candidates"]) == 2
@@ -205,7 +205,7 @@ def test_pbi_search_returns_search_response_shape():
     assert result["candidates"][0]["similarity"] == pytest.approx(0.91)
 
 
-def test_pbi_search_passes_scope():
+async def test_pbi_search_passes_scope():
     from pbi_agent.mcp_server import pbi_search
 
     response = SearchResponse(query="q", candidates=[])
@@ -213,7 +213,7 @@ def test_pbi_search_passes_scope():
         _mock_ctx(),
         patch("pbi_agent.mcp_server.core_search", return_value=response) as mock_search,
     ):
-        pbi_search("q", scope="project")
+        await pbi_search("q", scope="project")
 
     assert mock_search.call_args.kwargs["scope"] == "project"
 
