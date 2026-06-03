@@ -62,6 +62,19 @@ def test_no_json_at_all():
         _parse_response("I am unable to extract a PBI from this input.", "Extractor")
 
 
+def test_description_with_unescaped_quotes():
+    # Regression: LLM emitting HTML with unescaped " chars inside a JSON string value.
+    # _parse_response must raise rather than silently return garbage.
+    # The real fix is tool_use (see extractor.py); this test guards the fallback path.
+    bad_json = (
+        '{"title": "T", '
+        '"description": "<p>Use \\"Active\\" not "Active"</p>", '
+        '"acceptance_criteria": ["AC"], "tags": []}'
+    )
+    with pytest.raises(LLMError, match="non-JSON output"):
+        _parse_response(bad_json, "Extractor")
+
+
 def test_missing_required_key():
     incomplete = json.dumps(
         {"title": "Something", "description": "Desc", "tags": []}

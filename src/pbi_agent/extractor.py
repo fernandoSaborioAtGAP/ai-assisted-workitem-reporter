@@ -9,6 +9,7 @@ import json
 import re
 
 import anthropic
+from anthropic.types import ToolParam
 
 from pbi_agent.errors import LLMError
 from pbi_agent.models import Draft
@@ -17,6 +18,25 @@ from pbi_agent.prompts import load_prompt
 _REQUIRED_KEYS = {"title", "description", "acceptance_criteria", "tags"}
 # Strip leading/trailing ```json ... ``` fences the model sometimes emits.
 _FENCE_RE = re.compile(r"^```[a-z]*\n?(.*?)\n?```$", re.DOTALL)
+
+# Tool definition used to force structured JSON output from the Anthropic API.
+# Using tool_use guarantees the API serialises string values correctly (all
+# double-quote characters inside values are escaped), eliminating the class of
+# "unescaped quotes in HTML content" JSON parse failures.
+_PBI_TOOL: ToolParam = {
+    "name": "extract_pbi",
+    "description": "Return the extracted PBI fields.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "description": {"type": "string"},
+            "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["title", "description", "acceptance_criteria", "tags"],
+    },
+}
 
 
 def _subtype_note(require: bool) -> str:
@@ -61,6 +81,12 @@ def _extract_json_object(text: str) -> str | None:
     return None
 
 
+def _validate_keys(data: dict[str, object], error_prefix: str) -> None:
+    missing = _REQUIRED_KEYS - data.keys()
+    if missing:
+        raise LLMError(f"{error_prefix} response missing keys: {missing}")
+
+
 def _parse_response(raw: str, error_prefix: str) -> dict[str, object]:
     """Parse LLM text response into a validated JSON dict."""
     fence_match = _FENCE_RE.match(raw)
@@ -86,10 +112,7 @@ def _parse_response(raw: str, error_prefix: str) -> dict[str, object]:
                 f"LLM raw output (excerpt):\n{raw[:500]}"
             ) from first_exc
 
-    missing = _REQUIRED_KEYS - data.keys()
-    if missing:
-        raise LLMError(f"{error_prefix} response missing keys: {missing}")
-
+    _validate_keys(data, error_prefix)
     return data
 
 
@@ -147,16 +170,19 @@ def extract(
         response = client.messages.create(
             model=llm_model,
             max_tokens=2048,
+            tools=[_PBI_TOOL],
+            tool_choice={"type": "tool", "name": "extract_pbi"},
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
         raise LLMError(f"Anthropic API error: {exc}") from exc
 
     first_block = response.content[0]
-    if not hasattr(first_block, "text"):
+    if not hasattr(first_block, "input"):
         raise LLMError(f"Unexpected content block type: {type(first_block).__name__}")
 
-    data = _parse_response(first_block.text.strip(), "Extractor")
+    data = first_block.input
+    _validate_keys(data, "Extractor")
     draft = _build_draft(
         data,
         area_path=area_path,
@@ -198,16 +224,19 @@ def extract_with_feedback(
         response = client.messages.create(
             model=llm_model,
             max_tokens=2048,
+            tools=[_PBI_TOOL],
+            tool_choice={"type": "tool", "name": "extract_pbi"},
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
         raise LLMError(f"Anthropic API error on retry: {exc}") from exc
 
     first_block = response.content[0]
-    if not hasattr(first_block, "text"):
+    if not hasattr(first_block, "input"):
         raise LLMError(f"Unexpected content block type: {type(first_block).__name__}")
 
-    data = _parse_response(first_block.text.strip(), "Retry extractor")
+    data = first_block.input
+    _validate_keys(data, "Retry extractor")
     draft = _build_draft(
         data,
         area_path=area_path,

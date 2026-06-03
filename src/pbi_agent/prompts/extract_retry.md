@@ -1,9 +1,9 @@
 <!-- 
 Call site: pbi_agent.extractor.extract_with_feedback()
-Expected output: JSON object (no fences, no preamble) matching the schema below
+Expected output: tool_use call to extract_pbi (JSON enforced by API)
 Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {findings}, {input}
-version: 1.0.1
-last_modified: 2026-05-28
+version: 1.0.3
+last_modified: 2026-06-03
 -->
 
 You are re-extracting structured fields for an Azure DevOps Product Backlog Item (PBI).
@@ -17,31 +17,14 @@ The following problems were found and MUST be fixed in your output:
 
 ## Critical rules (the previous attempt violated these — do not repeat these mistakes)
 
-- Return ONLY a JSON object — no markdown fences, no explanation, no preamble. Any other text will cause a parse error.
 - Do not include any literal placeholder text such as `[Prepend]`, `[Tag]`, `[SubType]`, `TODO`, `FIXME`, or `XXX`.
-- Do not apologize, explain, or include any text outside the JSON object.
 - Do not repeat acceptance criteria — each criterion must be unique.
 - Do not include control characters (`\x00`–`\x1f`) or replacement glyphs (`�`).
-- Do not include prompt-leakage markers such as `</prompt>`, `JSON schema:`, or `Here is the JSON:`.
-
 ## Context
 
 - Default area path (already decided — use exactly as given): {area_path}
 - Default iteration path (already decided — use exactly as given): {iteration_path}
 {subtype_note}
-
-## Output format
-
-Return ONLY a JSON object — no markdown fences, no explanation, no preamble.
-
-```schema
-{
-  "title": "<string>",
-  "description": "<string>",
-  "acceptance_criteria": ["<string>", ...],
-  "tags": ["<string>", ...]
-}
-```
 
 ## Field rules
 
