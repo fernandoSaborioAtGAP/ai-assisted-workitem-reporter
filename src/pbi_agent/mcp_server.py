@@ -15,6 +15,7 @@ import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import cast
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -70,11 +71,13 @@ def pbi_draft(
 def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
     """Submit a validated draft to Azure DevOps.
 
-    Input must be a Draft dict from a previous pbi_draft call with status
-    'ready'.  Returns SubmitResponse with status 'created',
-    'duplicate_appended', or 'duplicate_no_new_info'.
+    Accepts either a bare Draft dict or the full DraftResponse dict returned
+    by pbi_draft (status 'ready').  Returns SubmitResponse with status
+    'created', 'duplicate_appended', or 'duplicate_no_new_info'.
     """
     config, recorder = _ctx()
+    if "status" in draft and "draft" in draft:
+        draft = cast(dict[str, object], draft["draft"])  # unwrap DraftResponse → Draft
     draft_obj = Draft.model_validate(draft)
     result = core_submit(draft_obj, config=config, recorder=recorder)
     return result.model_dump()
@@ -149,6 +152,7 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
     if args.transport == "stdio":
+        print("pbi-agent MCP server ready (stdio)", file=sys.stderr, flush=True)
         mcp.run(transport="stdio")
     else:
         token = os.environ.get(args.auth_token_env_var)

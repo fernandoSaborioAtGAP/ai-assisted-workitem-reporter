@@ -151,6 +151,28 @@ def test_pbi_submit_no_action_shape():
     assert result["similarity"] == pytest.approx(0.93)
 
 
+def test_pbi_submit_accepts_draft_response_dict():
+    """pbi_submit must accept the full DraftResponse dict that pbi_draft returns."""
+    from pbi_agent.mcp_server import pbi_submit
+
+    draft_response_dict = DraftResponse(
+        status="ready",
+        draft=_sample_draft(),
+    ).model_dump()
+
+    response = SubmitResponseCreated(
+        status="created",
+        pbi_id=791987,
+        url="https://dev.azure.com/org/proj/_workitems/edit/791987",
+        title="[Elekta-Mosaiq][Zero Stubs] Login crash",
+    )
+    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+        result = pbi_submit(draft_response_dict)
+
+    assert result["status"] == "created"
+    assert result["pbi_id"] == 791987
+
+
 # ── pbi_search ────────────────────────────────────────────────────────────────
 
 
