@@ -1734,7 +1734,7 @@ wheels = [
 
 [[package]]
 name = "pbi-agent"
-version = "0.1.45"
+version = "0.1.47"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

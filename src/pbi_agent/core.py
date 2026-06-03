@@ -349,6 +349,13 @@ def submit(
     )
 
 
+# Floor similarity for standalone pbi_search.  Below this score the candidate is
+# a WIQL keyword-coincidence (e.g. "patient" inside "SetPatientBarheight"), not a
+# real semantic match.  0.3 sits between observed noise (0.18) and the weakest
+# legitimate hit (0.62) seen in testing.
+_SEARCH_MIN_SIMILARITY = 0.3
+
+
 def search(
     query: str,
     *,
@@ -369,11 +376,18 @@ def search(
         iteration_path=config.defaults.iteration_path,
     )
 
+    # For standalone search, use _SEARCH_MIN_SIMILARITY (0.3) instead of the
+    # 0.65 dup-detection threshold: captures borderline semantic matches while
+    # filtering pure WIQL keyword-coincidence noise.
+    search_dup_config = config.duplicate_detection.model_copy(
+        update={"weak_match_threshold": _SEARCH_MIN_SIMILARITY}
+    )
+
     dup_result = find_duplicates(
         probe_draft,
         client=client,
         embedding=embedding,
-        config=config.duplicate_detection,
+        config=search_dup_config,
         area_path=area_path,
         org_url=config.azure_devops.org_url,
         project=config.azure_devops.project,
