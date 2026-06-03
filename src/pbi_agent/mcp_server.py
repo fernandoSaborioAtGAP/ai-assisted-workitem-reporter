@@ -137,6 +137,8 @@ class _BearerTokenMiddleware(BaseHTTPMiddleware):
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        if request.url.path == "/health":
+            return Response('{"status":"ok"}', status_code=200, media_type="application/json")
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer ") or auth[7:] != self._token:
             return Response("Unauthorized", status_code=401)
