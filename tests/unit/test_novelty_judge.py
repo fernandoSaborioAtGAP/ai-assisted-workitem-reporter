@@ -125,7 +125,7 @@ def test_judge_novelty_api_error_raises_llm_error(mock_anthropic: MagicMock) -> 
         response=MagicMock(status_code=429, headers={}),
         body={},
     )
-    with pytest.raises(LLMError, match="Anthropic API error"):
+    with pytest.raises(LLMError, match="rate limit"):
         judge_novelty(
             _make_existing_pbi(),
             _make_new_report(),

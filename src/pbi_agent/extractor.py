@@ -11,7 +11,7 @@ import re
 import anthropic
 from anthropic.types import ToolParam
 
-from pbi_agent.errors import LLMError
+from pbi_agent.errors import LLMError, _extract_llm_message
 from pbi_agent.models import Draft
 from pbi_agent.prompts import load_prompt
 
@@ -175,7 +175,7 @@ def extract(
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
-        raise LLMError(f"Anthropic API error: {exc}") from exc
+        raise LLMError(_extract_llm_message(exc)) from exc
 
     first_block = response.content[0]
     if not hasattr(first_block, "input"):
@@ -229,7 +229,7 @@ def extract_with_feedback(
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
-        raise LLMError(f"Anthropic API error on retry: {exc}") from exc
+        raise LLMError(_extract_llm_message(exc, context="retry")) from exc
 
     first_block = response.content[0]
     if not hasattr(first_block, "input"):

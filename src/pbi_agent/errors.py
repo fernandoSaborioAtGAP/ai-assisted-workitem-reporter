@@ -24,6 +24,32 @@ def _extract_ado_message(response_body: str | None) -> str | None:
     return None
 
 
+def _extract_llm_message(exc: object, *, context: str = "") -> str:
+    """Return a human-readable message for an Anthropic SDK error (no raw JSON dump)."""
+    status = getattr(exc, "status_code", None)
+    suffix = f" ({context})" if context else ""
+    if status == 401:
+        return (
+            f"LLM API authentication failed (HTTP 401){suffix}. The Anthropic API key "
+            "is invalid or expired. Check the ANTHROPIC_API_KEY environment variable."
+        )
+    if status == 403:
+        return (
+            f"LLM API authorization failed (HTTP 403){suffix}. The Anthropic API key "
+            "lacks permission for this request."
+        )
+    if status == 429:
+        return f"LLM API rate limit exceeded (HTTP 429){suffix}. Retry later."
+    if isinstance(status, int) and status >= 500:
+        return (
+            f"LLM API server error (HTTP {status}){suffix}. The Anthropic service is "
+            "unavailable; retry later."
+        )
+    # Connection/timeout or unknown: surface the SDK's short message, never the JSON dump.
+    detail = getattr(exc, "message", None) or exc.__class__.__name__
+    return f"LLM API error{suffix}: {detail}"
+
+
 class PbiAgentError(Exception):
     """Base class for all pbi-agent errors."""
 

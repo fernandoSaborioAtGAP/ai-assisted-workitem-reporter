@@ -10,7 +10,7 @@ import re
 
 import anthropic
 
-from pbi_agent.errors import LLMError
+from pbi_agent.errors import LLMError, _extract_llm_message
 from pbi_agent.prompts import load_prompt
 from pbi_agent.telemetry import TelemetryRecorder
 
@@ -98,7 +98,7 @@ def judge_novelty(
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
-        raise LLMError(f"Anthropic API error in novelty judge: {exc}") from exc
+        raise LLMError(_extract_llm_message(exc, context="novelty judge")) from exc
 
     first_block = response.content[0]
     if not hasattr(first_block, "text"):
