@@ -37,7 +37,16 @@ class AdoApiError(PbiAgentError):
 
 
 class AdoAuthError(AdoApiError):
-    """Raised on 401 or 403 responses from ADO."""
+    """Raised on 401, 403, or redirect (3xx) responses from ADO."""
+
+    def __init__(self, status: int, response_body: str | None = None) -> None:
+        self.status = status
+        self.response_body = response_body
+        PbiAgentError.__init__(
+            self,
+            f"ADO authentication failed (HTTP {status}). "
+            "Check your PAT is valid and has 'Work Items (read & write)' scope.",
+        )
 
 
 class AdoNotFoundError(AdoApiError):
