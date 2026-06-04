@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pbi_agent.models import FieldError
+
+
+def _extract_ado_message(response_body: str | None) -> str | None:
+    """Return ADO's human-readable `message` field if the body is JSON, else None."""
+    if not response_body:
+        return None
+    try:
+        data = json.loads(response_body)
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        message = data.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return None
 
 
 class PbiAgentError(Exception):
@@ -30,9 +46,10 @@ class AdoApiError(PbiAgentError):
     def __init__(self, status: int, response_body: str | None = None) -> None:
         self.status = status
         self.response_body = response_body
+        detail = _extract_ado_message(response_body) or response_body
         msg = f"ADO API error {status}"
-        if response_body:
-            msg += f": {response_body}"
+        if detail:
+            msg += f": {detail}"
         super().__init__(msg)
 
 
@@ -42,11 +59,20 @@ class AdoAuthError(AdoApiError):
     def __init__(self, status: int, response_body: str | None = None) -> None:
         self.status = status
         self.response_body = response_body
-        PbiAgentError.__init__(
-            self,
-            f"ADO authentication failed (HTTP {status}). "
-            "Check your PAT is valid and has 'Work Items (read & write)' scope.",
-        )
+        if status == 403:
+            message = (
+                "ADO authorization failed (HTTP 403). Your PAT is valid but lacks "
+                "permission to create work items. Ensure it has the 'Work Items "
+                "(Read & Write)' scope and that your account has contribute rights "
+                "to the project."
+            )
+        else:
+            message = (
+                f"ADO authentication failed (HTTP {status}). The PAT is invalid/expired, "
+                "or it lacks the 'Work Items (Read & Write)' scope (a missing write scope "
+                "can surface as 401). Verify both and retry."
+            )
+        PbiAgentError.__init__(self, message)
 
 
 class AdoNotFoundError(AdoApiError):

@@ -262,10 +262,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
             ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
         )
     except AdoAuthError as exc:
-        errors.append(
-            f"ADO authentication failed ({exc.status}). "
-            f"Check '{cfg.azure_devops.pat_env_var}' has 'Work Items (read & write)' scope."
-        )
+        errors.append(str(exc))
         recorder.record(
             "check",
             outcome="failed",
