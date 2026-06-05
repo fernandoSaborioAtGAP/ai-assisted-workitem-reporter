@@ -201,7 +201,12 @@ pbi-report --batch ./issues/       # folder of folders → many PBIs
 pbi-report --dry-run ./issue.md    # show draft, do not submit
 pbi-report --non-interactive ./issue.md   # fail on missing fields rather than prompt
 pbi-report --json ./issue.md       # emit raw JSON result for scripting
+pbi-report --search ./notes.md     # find related existing PBIs (no PBI created)
+pbi-report --search ./issue-dir/   # same, from a directory
+pbi-report --search "login 500"    # same, from an inline text query
 ```
+
+`--search` is a read-only mode: no LLM extraction, no ADO writes. It calls `core.search()` directly, which uses the same WIQL + semantic embedding pipeline as duplicate detection but with a lower similarity floor (0.3 vs 0.65) to surface borderline matches useful for exploration. Output: ranked table of candidates to stdout; `--json` emits `{"status": "search_results", "query": "...", "candidates": [...]}`. Mutually exclusive with `--dry-run`, `--batch`, and `--non-interactive`.
 
 In interactive mode, the CLI prints `missing[].prompt` to stdout and reads answers from stdin. In `--non-interactive` mode, the CLI exits non-zero with the structured error JSON.
 

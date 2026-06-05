@@ -21,6 +21,7 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 | Phase 6 — Novelty judge + append | ✅ Complete | Core flow done; cloud embeddings (voyage, openai) are stubs — see §14 |
 | Phase 7 — MCP server | ✅ Complete | All DoD checks pass |
 | Phase 8 — Polish | ✅ Complete | All DoD checks pass |
+| Phase 9 — Search flag | ✅ Complete | All DoD checks pass |
 
 ---
 
@@ -374,6 +375,21 @@ Eight vertical slices. Each produces a runnable agent.
 - 5xx retries twice with exponential backoff
 - Coverage targets met (see §7)
 - Smoke tests pass against real ADO
+
+### Phase 9 — Search flag
+
+**Modules touched**: `cli.py` only
+
+**Deliverable**: `--search` mode switch exposing the existing `core.search()` function via the CLI. No new core logic — this is a thin shim over the WIQL + semantic pipeline already used by the MCP `pbi_search` tool (DESIGN §5.2).
+
+**Definition of done**:
+- `pbi-report --search ./notes.md` returns ranked candidates from ADO
+- `pbi-report --search ./issue-dir/` reads directory content and searches
+- `pbi-report --search "inline query"` treats the string as the query directly
+- `pbi-report --search ./notes.md --json` emits `{"status": "search_results", "query": "...", "candidates": [...]}`
+- No matches → exits 0 with a clear "no matches" message
+- `--search --dry-run` rejected with non-zero exit and descriptive error
+- 7 new unit tests in `tests/unit/test_cli_flags.py` pass
 
 ---
 

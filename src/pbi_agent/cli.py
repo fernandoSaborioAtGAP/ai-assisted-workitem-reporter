@@ -5,6 +5,7 @@ Phase 1: --check extended with ADO connectivity and path validation.
 Phase 2: positional file input (pbi-report ./issue.md).
 Phase 3: interactive loop, --non-interactive flag, preview step.
 Phase 8: --dry-run, --json, --batch flags, batch mode with per-item reporting.
+Phase 9: --search flag, read-only discovery of existing related PBIs.
 """
 
 from __future__ import annotations
@@ -114,6 +115,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--batch",
         action="store_true",
         help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
+    )
+    parser.add_argument(
+        "--search",
+        action="store_true",
+        help=(
+            "Search for existing related PBIs without creating one. "
+            "INPUT may be a file, directory, or inline text query."
+        ),
     )
     parser.add_argument(
         "--debug",
@@ -608,6 +617,91 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     return 1 if failed_count else 0
 
 
+def _cmd_search(args: argparse.Namespace) -> int:
+    """Search for existing related PBIs without creating one. Return exit code."""
+    if (
+        getattr(args, "dry_run", False)
+        or getattr(args, "batch", False)
+        or getattr(args, "non_interactive", False)
+    ):
+        print(
+            "pbi-report: --search cannot be combined with --dry-run, --batch, or --non-interactive",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.input is None:
+        print(
+            "pbi-report: --search requires an INPUT (file path, directory, or quoted text query)",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    # Resolve query: existing file/dir → parse_input; non-existent path → inline text
+    input_path: Path = args.input
+    if input_path.exists():
+        try:
+            parsed = parse_input(input_path)
+        except FileNotFoundError as exc:
+            print(f"pbi-report: {exc}", file=sys.stderr)
+            return 1
+        if not parsed.text_content:
+            print("pbi-report: no text content found in input", file=sys.stderr)
+            return 1
+        query = "\n\n".join(parsed.text_content)
+    else:
+        query = str(input_path)
+
+    print("Searching for existing PBIs...", file=sys.stderr)
+
+    try:
+        result = core.search(query, config=cfg, recorder=recorder)
+    except PbiAgentError as exc:
+        if args.json_output:
+            print(_json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+        else:
+            print(f"pbi-report: search failed — {exc}", file=sys.stderr)
+        return 1
+
+    if args.json_output:
+        print(
+            _json.dumps(
+                {
+                    "status": "search_results",
+                    "query": query[:120],
+                    "candidates": [c.model_dump() for c in result.candidates],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if not result.candidates:
+        print("No matching PBIs found.", file=sys.stderr)
+        return 0
+
+    col_score = 7
+    col_id = 10
+    col_title = 55
+    print(f"\n  {'#':<4} {'Score':<{col_score}} {'ID':<{col_id}} Title")
+    print(f"  {'-'*4} {'-'*col_score} {'-'*col_id} {'-'*col_title}")
+    for i, c in enumerate(result.candidates, 1):
+        title = c.title if len(c.title) <= col_title else c.title[: col_title - 1] + "…"
+        print(f"  {i:<4} {c.similarity:<{col_score}.2f} {c.id:<{col_id}} {title}")
+    print(f"\n{len(result.candidates)} match(es) found. No PBI was created.")
+    return 0
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
@@ -615,6 +709,9 @@ def main() -> None:
 
     if args.check:
         sys.exit(_cmd_check(args.config))
+
+    if args.search:
+        sys.exit(_cmd_search(args))
 
     if args.input is None:
         parser.print_help(sys.stderr)

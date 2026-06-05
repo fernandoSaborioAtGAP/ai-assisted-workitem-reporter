@@ -1,4 +1,4 @@
-"""Unit tests for Phase 8 CLI flags: --dry-run, --json, --batch."""
+"""Unit tests for CLI flags: --dry-run, --json, --batch, --search."""
 
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.cli import _cmd_batch, _cmd_report, _process_one
+from pbi_agent.cli import _cmd_batch, _cmd_report, _cmd_search, _process_one
 from pbi_agent.errors import PbiAgentError
 from pbi_agent.models import (
     Draft,
     DraftResponse,
     MissingField,
+    SearchCandidate,
+    SearchResponse,
     SubmitResponseAppended,
     SubmitResponseCreated,
     SubmitResponseNoAction,
@@ -736,3 +738,225 @@ def test_cmd_batch_empty_directory(
         rc = _cmd_batch(args)
 
     assert rc == 1
+
+
+# ── _cmd_search ───────────────────────────────────────────────────────────────
+
+
+def _make_search_args(config_file: Path, input_path: Path, **kwargs: object) -> argparse.Namespace:
+    defaults = {
+        "config": config_file,
+        "input": input_path,
+        "json_output": False,
+        "search": True,
+        "dry_run": False,
+        "non_interactive": False,
+        "batch": False,
+    }
+    defaults.update(kwargs)
+    return argparse.Namespace(**defaults)
+
+
+def _make_search_result(candidates: list[SearchCandidate] | None = None) -> SearchResponse:
+    return SearchResponse(
+        query="test query",
+        candidates=candidates or [],
+    )
+
+
+def test_search_file_input(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """File path → content read via parse_input → core.search() called with file text."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    notes_file = tmp_path / "notes.md"
+    notes_file.write_text("login page crashes on logout")
+
+    parsed = _make_parsed_input("login page crashes on logout")
+    result = _make_search_result()
+
+    args = _make_search_args(config_file, notes_file)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=parsed) as mock_parse,
+        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    mock_parse.assert_called_once_with(notes_file)
+    mock_search.assert_called_once()
+    call_query = mock_search.call_args[0][0]
+    assert "login page crashes on logout" in call_query
+
+
+def test_search_dir_input(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Directory path → parse_input called → core.search() called."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    issue_dir = tmp_path / "issue"
+    issue_dir.mkdir()
+    (issue_dir / "notes.md").write_text("some bug notes")
+
+    parsed = _make_parsed_input("some bug notes")
+    result = _make_search_result()
+
+    args = _make_search_args(config_file, issue_dir)
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=parsed) as mock_parse,
+        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    mock_parse.assert_called_once_with(issue_dir)
+    mock_search.assert_called_once()
+
+
+def test_search_inline_text(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-existent path → treated as inline text, passed directly to core.search()."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    inline_query = tmp_path / "session timeout 500 error"  # won't exist on disk
+    result = _make_search_result()
+
+    args = _make_search_args(config_file, inline_query)
+
+    with (
+        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    mock_search.assert_called_once()
+    call_query = mock_search.call_args[0][0]
+    assert "session timeout 500 error" in call_query
+
+
+def test_search_json_output(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--json → stdout is valid JSON with status 'search_results' and candidates list."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    candidate = SearchCandidate(
+        id=787869,
+        title="Login page 500 on expired session",
+        similarity=0.91,
+        url="https://dev.azure.com/org/Proj/_workitems/edit/787869",
+    )
+    result = _make_search_result([candidate])
+
+    inline_query = tmp_path / "login 500 on logout"
+    args = _make_search_args(config_file, inline_query, json_output=True)
+
+    with (
+        patch("pbi_agent.cli.core.search", return_value=result),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "search_results"
+    assert isinstance(data["candidates"], list)
+    assert len(data["candidates"]) == 1
+    assert data["candidates"][0]["id"] == 787869
+    assert data["candidates"][0]["similarity"] == pytest.approx(0.91)
+
+
+def test_search_human_output(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Human-readable output contains ID, title, and score for each candidate."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    candidate = SearchCandidate(
+        id=787869,
+        title="Login page 500 on expired session",
+        similarity=0.91,
+        url="https://dev.azure.com/org/Proj/_workitems/edit/787869",
+    )
+    result = _make_search_result([candidate])
+
+    inline_query = tmp_path / "login crashes"
+    args = _make_search_args(config_file, inline_query)
+
+    with (
+        patch("pbi_agent.cli.core.search", return_value=result),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "787869" in combined
+    assert "Login page 500" in combined
+    assert "0.91" in combined
+
+
+def test_search_no_matches(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Empty candidates list → exit 0 with 'no matches' message."""
+    monkeypatch.setenv("ADO_PAT", "fake-pat")
+
+    result = _make_search_result([])
+    inline_query = tmp_path / "xyzzy irrelevant string"
+    args = _make_search_args(config_file, inline_query)
+
+    with (
+        patch("pbi_agent.cli.core.search", return_value=result),
+        patch("pbi_agent.cli.TelemetryRecorder"),
+    ):
+        rc = _cmd_search(args)
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "No matching" in combined or "no match" in combined.lower()
+
+
+def test_search_mutually_exclusive_dry_run(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--search combined with --dry-run is rejected by _cmd_search itself."""
+    inline_query = tmp_path / "login 500"
+    args = _make_search_args(config_file, inline_query, dry_run=True)
+
+    with patch("pbi_agent.cli.core.search") as mock_search:
+        rc = _cmd_search(args)
+
+    assert rc == 1
+    mock_search.assert_not_called()
+    captured = capsys.readouterr()
+    assert "--search cannot be combined" in captured.err
