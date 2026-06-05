@@ -93,6 +93,12 @@ class TelemetryRecorder:
         if ts_end is None:
             ts_end = now
 
+        if duration_ms is None:
+            duration_ms = int(
+                (datetime.fromisoformat(ts_end) - datetime.fromisoformat(ts_start)).total_seconds()
+                * 1000
+            )
+
         usd_cost: float | None = None
         if llm_model is not None and tokens_in is not None and tokens_out is not None:
             usd_cost = self._compute_cost(llm_model, tokens_in, tokens_out)
