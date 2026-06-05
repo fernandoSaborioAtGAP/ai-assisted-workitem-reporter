@@ -516,11 +516,12 @@ def test_cmd_report_non_interactive_json_needs_info_prints_json(
     assert len(data["missing"]) == 1
 
 
-def test_cmd_report_non_interactive_needs_info_human_readable(
+def test_cmd_report_non_interactive_needs_info_emits_json_without_json_flag(
     config_file: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """--non-interactive alone (no --json) still emits structured JSON to stdout (DESIGN §11)."""
     input_file = tmp_path / "issue.md"
     input_file.write_text("vague")
 
@@ -541,9 +542,9 @@ def test_cmd_report_non_interactive_needs_info_human_readable(
     assert rc == 1
 
     captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "Input is incomplete" in captured.err
-    assert "title" in captured.err
+    data = json.loads(captured.out)
+    assert data["status"] == "needs_info"
+    assert any(m["field"] == "title" for m in data["missing"])
 
 
 def test_cmd_report_failure_json_mode(
