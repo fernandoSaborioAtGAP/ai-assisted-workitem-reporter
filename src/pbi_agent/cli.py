@@ -203,7 +203,8 @@ def _print_batch_report(results: list[dict[str, Any]]) -> None:
         pbi_id = f"#{item['pbi_id']}" if item["pbi_id"] is not None else "—"
         resp = item["response"] or {}
         if outcome == "failed":
-            title = item["error"] or Path(item["path"]).name
+            dirname = Path(item["path"]).name
+            title = f"{dirname}: {item['error']}" if item["error"] else dirname
         elif outcome == "dry-run":
             draft = item.get("draft") or {}
             title = (
