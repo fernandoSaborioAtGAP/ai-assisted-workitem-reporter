@@ -186,7 +186,7 @@ Example: `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` o
 
 The MCP server exposes three tools (full contracts in §8.1):
 
-- `pbi_draft(input, attachments=[])` — parses input, returns either a structured draft or a list of missing fields with prompts.
+- `pbi_draft(input, attachments=[], overrides={})` — parses input, returns either a structured draft or a list of missing fields with prompts.
 - `pbi_submit(draft)` — validates a finalized draft, runs duplicate search, then either creates or updates a PBI. Returns a structured result.
 - `pbi_search(query, scope=null)` — standalone duplicate search; returns candidates with similarity scores without committing to any action.
 
@@ -681,7 +681,7 @@ Distinct from the user-facing report above, every invocation also writes an appe
 One JSON record per stage per invocation. Each record carries:
 
 - `invocation_id` — UUID generated at the top of every CLI / MCP call; the same value across all records belonging to one invocation
-- `stage` — one of `extract`, `lint`, `validate`, `description_quality`, `dup_search_lexical`, `dup_search_embed`, `novelty_judge`, `attachment_upload`, `create`, `append`
+- `stage` — one of `extract`, `lint`, `validate`, `description_quality`, `dup_search_lexical`, `dup_search_embed`, `novelty_judge`, `attachment_upload`, `create`, `append`, `no_action`, `check`
 - `ts_start`, `ts_end` — ISO-8601 timestamps
 - `duration_ms` — derived
 - `outcome` — `ok` | `retry` | `failed` | `skipped`

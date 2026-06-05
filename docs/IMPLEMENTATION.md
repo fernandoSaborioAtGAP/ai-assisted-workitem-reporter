@@ -52,6 +52,7 @@ pbi-agent/
 ├── docs/
 │   ├── DESIGN.md
 │   ├── IMPLEMENTATION.md
+│   ├── BACKLOG.md                  # future enhancement ideas and deferred work
 │   └── adr/                        # future architectural decision records
 ├── src/
 │   └── pbi_agent/
@@ -279,7 +280,7 @@ Eight vertical slices. Each produces a runnable agent.
 - The created PBI has correct title (with prepend applied), description, area, iteration, parent link
 - No validation or duplicate detection yet — failing extraction errors loudly
 - Extractor prompt lives in `prompts/extract.md`, not as an inline string in `extractor.py`; loader (`load_prompt("extract")`) returns the file contents
-- Extractor uses `claude-sonnet-4-6` (from `[llm].extractor_model` in config)
+- Extractor reads the model from `[llm].extractor_model` in config (DESIGN default: `claude-opus-4-7`)
 - Telemetry records a `stage: "extract"` entry with `llm_model`, `tokens_in`, `tokens_out`, `usd_cost`
 
 ### Phase 3 — Output linter + strict validation loop
@@ -423,7 +424,7 @@ Stderr is the only safe channel that works in both modes.
 
 ### 8.2 Level control
 
-`PBI_AGENT_LOG_LEVEL` env var (default `INFO`). Recognised values: `DEBUG`, `INFO`, `WARNING`, `ERROR`.
+`PBI_AGENT_LOG_LEVEL` env var (default `WARNING`). Recognised values: `DEBUG`, `INFO`, `WARNING`, `ERROR`. When `--debug` is passed, the effective level is `DEBUG` (or whatever `PBI_AGENT_LOG_LEVEL` is set to, if that is more restrictive).
 
 ### 8.3 What to log
 
@@ -449,7 +450,7 @@ Distinct from human-readable logging (§8.1–8.4), the agent writes a structure
 
 **Module**: `pbi_agent/telemetry.py`. Single class `TelemetryRecorder` instantiated once per invocation. Records via `recorder.record(stage, ...)` which appends one JSON object per line to the configured file. Atomic-append safe via stdlib `open(path, "a")` with the file flushed after each write.
 
-**File location**: `~/.local/state/pbi-agent/telemetry/<YYYY-MM>.jsonl` by default (one file per month, simple rotation). Overridable via `PBI_AGENT_TELEMETRY_PATH` env var or `[telemetry].path` in config. Setting either to empty string disables telemetry entirely.
+**File location**: `~/.local/state/pbi-agent/telemetry/<YYYY-MM>.jsonl` by default (one file per month, simple rotation). Overridable via `PBI_AGENT_TELEMETRY_PATH` env var or `[telemetry].path` in config. Priority: env var > config path > default. An empty value at any level falls through to the next — it does not disable recording. Telemetry is disabled only by setting `[telemetry].enabled = false` in config.
 
 **Record schema** (one JSON object per line, matching DESIGN §11.2):
 
@@ -479,7 +480,7 @@ Fields not applicable to a stage are explicitly `null` rather than omitted, so d
 
 **Cost computation**: a small per-model cost table lives in `telemetry.py` (input price / output price per million tokens). The table must be seeded on day one with `claude-opus-4-7` and `claude-sonnet-4-6` (the two models the agent uses by default per DESIGN §4.2's `[llm]` block). Look up current pricing at the Anthropic pricing page at implementation time; the table is reviewed on each pricing change. If a model isn't in the table, `usd_cost` is recorded as `null` and a warning is logged once per invocation.
 
-**Coverage**: every stage listed in DESIGN §11.2 emits exactly one record per attempt. Retries produce additional records with incrementing `attempt`. A `failed` outcome still emits a record (this is precisely when telemetry is most useful).
+**Coverage**: every stage listed in DESIGN §11.2 emits exactly one record per attempt, plus two additional stages not in the DESIGN list: `"check"` (emitted by `--check` for each connectivity validation step) and `"no_action"` (emitted when a strong duplicate has no new information to append). Retries produce additional records with incrementing `attempt`. A `failed` outcome still emits a record (this is precisely when telemetry is most useful).
 
 ---
 
@@ -522,7 +523,7 @@ Centralised in `ado/client.py`. Implements the matrix from DESIGN §10.8:
 
 ### 9.3 Surface behaviour
 
-**CLI**: catch `PbiAgentError` at the top of `cli.main()`, print a coloured error block to stderr, exit non-zero. Tracebacks shown only with `--verbose`.
+**CLI**: catch `PbiAgentError` at the top of `cli.main()`, print a coloured error block to stderr, exit non-zero. Tracebacks shown only with `--debug`.
 
 **MCP**: catch and convert to a structured error response payload. Never crash the server. Never propagate a Python traceback to the client.
 

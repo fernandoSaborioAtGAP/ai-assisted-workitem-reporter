@@ -52,4 +52,4 @@ uv run pbi-agent-mcp --transport http --port 3000       # remote
 
 ## Status
 
-Under active development. See `docs/IMPLEMENTATION.md` §6 for the build phases and what's currently complete.
+All 8 build phases are complete. The tool is production-ready. See `docs/IMPLEMENTATION.md` §6 for the full phase breakdown and `docs/BACKLOG.md` for planned future enhancements.
