@@ -147,6 +147,7 @@ def draft(
                     parent_id=config.defaults.parent_id,
                     related_ids=list(config.defaults.related_ids),
                     require_subtype_tag=config.title.require_subtype_tag,
+                    infer_tags=config.extraction.infer_tags,
                 )
             else:
                 feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
@@ -160,6 +161,7 @@ def draft(
                     parent_id=config.defaults.parent_id,
                     related_ids=list(config.defaults.related_ids),
                     require_subtype_tag=config.title.require_subtype_tag,
+                    infer_tags=config.extraction.infer_tags,
                 )
             # Apply title prepend before linting so linter sees the final title
             draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()

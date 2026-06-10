@@ -44,3 +44,6 @@ extraction_max_attempts = 2               # 1 initial + 1 re-extraction with fee
 [telemetry]
 path    = ""                              # empty = default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl)
 enabled = true
+
+[extraction]
+infer_tags = false                        # if true, the LLM infers tags from context; false = explicit only

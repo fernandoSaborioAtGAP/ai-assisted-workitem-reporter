@@ -1,9 +1,9 @@
 <!-- 
 Call site: pbi_agent.extractor.extract()
 Expected output: tool_use call to extract_pbi (JSON enforced by API)
-Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {input}
-version: 1.0.3
-last_modified: 2026-06-03
+Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {tags_note}, {input}
+version: 1.0.4
+last_modified: 2026-06-09
 -->
 
 You are extracting structured fields for an Azure DevOps Product Backlog Item (PBI) from freeform input.
@@ -37,8 +37,7 @@ You are extracting structured fields for an Azure DevOps Product Backlog Item (P
 
 **tags**
 - Optional list of short keyword labels (alphanumeric + spaces, ≤ 40 chars each).
-- Include only tags that are clearly implied by the input (e.g. a subsystem name, a work category).
-- Empty list `[]` if no tags are obvious.
+{tags_note}
 
 ## Input
 

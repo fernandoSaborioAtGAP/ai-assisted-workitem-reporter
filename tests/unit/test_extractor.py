@@ -5,7 +5,7 @@ import json
 import pytest
 
 from pbi_agent.errors import LLMError
-from pbi_agent.extractor import _parse_response
+from pbi_agent.extractor import _parse_response, _tags_note
 
 _VALID_PAYLOAD = {
     "title": "Login page crashes on empty password",
@@ -82,3 +82,14 @@ def test_missing_required_key():
     )
     with pytest.raises(LLMError, match="missing keys"):
         _parse_response(incomplete, "Extractor")
+
+
+def test_tags_note_infer_false_requires_explicit():
+    note = _tags_note(infer=False)
+    assert "explicitly stated" in note
+    assert "not" in note.lower()
+
+
+def test_tags_note_infer_true_allows_inference():
+    note = _tags_note(infer=True)
+    assert "clearly implied" in note

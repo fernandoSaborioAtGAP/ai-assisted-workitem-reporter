@@ -9,6 +9,17 @@ import pytest
 from pbi_agent.config import load_config
 from pbi_agent.errors import ConfigError
 
+_MINIMAL_TOML = """\
+[azure_devops]
+org_url     = "https://dev.azure.com/example"
+project     = "My Project"
+pat_env_var = "ADO_PAT"
+
+[defaults]
+area_path      = "My Project\\\\Area"
+iteration_path = "My Project"
+"""
+
 
 def test_load_config_missing_explicit_path_raises_config_error() -> None:
     """load_config() with a nonexistent explicit path raises ConfigError."""
@@ -27,3 +38,19 @@ def test_load_config_no_file_in_temp_dir(tmp_path: Path) -> None:
             load_config()
     finally:
         os.chdir(original)
+
+
+def test_extraction_infer_tags_defaults_false(tmp_path: Path) -> None:
+    """ExtractionConfig.infer_tags defaults to False when [extraction] is absent."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML, encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.extraction.infer_tags is False
+
+
+def test_extraction_infer_tags_can_be_set_true(tmp_path: Path) -> None:
+    """ExtractionConfig.infer_tags is True when set in [extraction]."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML + "\n[extraction]\ninfer_tags = true\n", encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.extraction.infer_tags is True

@@ -48,6 +48,22 @@ def _subtype_note(require: bool) -> str:
     return ""
 
 
+def _tags_note(infer: bool) -> str:
+    if infer:
+        return (
+            "- Include only tags that are clearly implied by the input "
+            "(e.g. a subsystem name, a work category).\n"
+            "- Empty list `[]` if no tags are obvious."
+        )
+    return (
+        "- Only include tags that are **explicitly stated** in the input "
+        '(e.g. the user writes "Tags: bug, sprint 3" or the document has a "Tags:" field).\n'
+        "- Do **not** infer or guess tags from context, subsystem names, work categories, "
+        "or any other implicit signal.\n"
+        "- Return `[]` unless the input explicitly specifies tags."
+    )
+
+
 def _extract_json_object(text: str) -> str | None:
     """Find the first complete top-level JSON object in text via brace-depth tracking.
 
@@ -150,6 +166,7 @@ def extract(
     parent_id: int | None = None,
     related_ids: list[int] | None = None,
     require_subtype_tag: bool = False,
+    infer_tags: bool = False,
 ) -> tuple[Draft, int, int]:
     """Extract PBI fields from freeform text using the Anthropic API.
 
@@ -162,6 +179,7 @@ def extract(
         template.replace("{area_path}", area_path)
         .replace("{iteration_path}", iteration_path)
         .replace("{subtype_note}", _subtype_note(require_subtype_tag))
+        .replace("{tags_note}", _tags_note(infer_tags))
         .replace("{input}", combined_input)
     )
 
@@ -204,6 +222,7 @@ def extract_with_feedback(
     parent_id: int | None = None,
     related_ids: list[int] | None = None,
     require_subtype_tag: bool = False,
+    infer_tags: bool = False,
 ) -> tuple[Draft, int, int]:
     """Re-extract PBI fields with linter/validator findings injected as feedback.
 
@@ -215,6 +234,7 @@ def extract_with_feedback(
         template.replace("{area_path}", area_path)
         .replace("{iteration_path}", iteration_path)
         .replace("{subtype_note}", _subtype_note(require_subtype_tag))
+        .replace("{tags_note}", _tags_note(infer_tags))
         .replace("{findings}", feedback)
         .replace("{input}", combined_input)
     )

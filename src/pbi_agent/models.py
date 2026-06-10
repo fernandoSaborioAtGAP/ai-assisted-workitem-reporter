@@ -186,6 +186,10 @@ class TelemetryConfig(BaseModel):
     enabled: bool = True
 
 
+class ExtractionConfig(BaseModel):
+    infer_tags: bool = False
+
+
 class AgentConfig(BaseModel):
     azure_devops: AzureDevOpsConfig
     defaults: DefaultsConfig
@@ -195,3 +199,4 @@ class AgentConfig(BaseModel):
     llm: LlmConfig = Field(default_factory=LlmConfig)
     retry: RetryConfig = Field(default_factory=RetryConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
