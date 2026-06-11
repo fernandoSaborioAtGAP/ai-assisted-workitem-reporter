@@ -221,6 +221,52 @@ def test_process_one_needs_info_non_interactive_returns_failed(
     assert len(result["needs_info"]["missing"]) == 1
 
 
+def test_process_one_needs_info_interactive_loops_and_recovers(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    """An extraction-originated needs_info drives the interactive prompt loop,
+    folds the user's answer back into the input, and recovers on the re-draft."""
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("vague report")
+
+    needs_info = DraftResponse(
+        status="needs_info",
+        missing=[
+            MissingField(
+                field="input",
+                reason="extraction incomplete",
+                prompt="Automatic extraction couldn't complete this PBI. Paste a short summary.",
+            )
+        ],
+    )
+
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", side_effect=[needs_info, ready_response]) as mock_draft,
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("builtins.input", return_value="Here are the missing acceptance criteria."),
+    ):
+        result = _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=False,
+            dry_run=False,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "created"
+    assert mock_draft.call_count == 2
+    # The user's answer was folded into the accumulated input on the second draft.
+    second_text = mock_draft.call_args_list[1].args[0]
+    assert any("missing acceptance criteria" in chunk for chunk in second_text)
+
+
 # ── _process_one: successful submit ──────────────────────────────────────────
 
 

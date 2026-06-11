@@ -4,8 +4,26 @@ import json
 
 import pytest
 
-from pbi_agent.errors import LLMError
-from pbi_agent.extractor import _parse_response, _tags_note
+from pbi_agent.errors import IncompleteExtractionError, LLMError
+from pbi_agent.extractor import _data_from_tool_response, _parse_response, _tags_note
+
+
+class _Block:
+    """Minimal stand-in for a tool_use content block (has .input)."""
+
+    def __init__(self, data: dict[str, object]) -> None:
+        self.input = data
+
+
+class _TextBlock:
+    """Content block without .input (e.g. a plain text block)."""
+
+
+class _Response:
+    def __init__(self, block: object, stop_reason: str) -> None:
+        self.content = [block]
+        self.stop_reason = stop_reason
+
 
 _VALID_PAYLOAD = {
     "title": "Login page crashes on empty password",
@@ -82,6 +100,46 @@ def test_missing_required_key():
     )
     with pytest.raises(LLMError, match="missing keys"):
         _parse_response(incomplete, "Extractor")
+
+
+# ── _data_from_tool_response (tool_use path) ──────────────────────────────────
+
+
+def test_tool_response_complete_returns_data():
+    resp = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
+    data = _data_from_tool_response(resp)
+    assert data["title"] == _VALID_PAYLOAD["title"]
+
+
+def test_tool_response_truncated_raises_incomplete_truncated():
+    # Reply cut off at the token limit — only the first field survived.
+    resp = _Response(_Block({"title": "Partial title"}), stop_reason="max_tokens")
+    with pytest.raises(IncompleteExtractionError) as exc_info:
+        _data_from_tool_response(resp)
+    exc = exc_info.value
+    assert exc.truncated is True
+    assert exc.missing == {"description", "acceptance_criteria", "tags"}
+    assert exc.present == ["title"]
+    # IncompleteExtractionError is a LLMError subclass (existing handlers still catch it).
+    assert isinstance(exc, LLMError)
+
+
+def test_tool_response_missing_keys_not_truncated():
+    resp = _Response(
+        _Block({"title": "T", "description": "D", "tags": []}),
+        stop_reason="end_turn",
+    )
+    with pytest.raises(IncompleteExtractionError) as exc_info:
+        _data_from_tool_response(resp)
+    exc = exc_info.value
+    assert exc.truncated is False
+    assert exc.missing == {"acceptance_criteria"}
+
+
+def test_tool_response_non_tool_block_raises_llmerror():
+    resp = _Response(_TextBlock(), stop_reason="end_turn")
+    with pytest.raises(LLMError, match="Unexpected content block type"):
+        _data_from_tool_response(resp)
 
 
 def test_tags_note_infer_false_requires_explicit():

@@ -119,3 +119,38 @@ class EmbeddingError(PbiAgentError):
 
 class LLMError(PbiAgentError):
     """Raised when an LLM call fails."""
+
+
+class IncompleteExtractionError(LLMError):
+    """Raised when the extractor LLM returns a PBI missing required fields.
+
+    Distinct from a transport/auth/rate LLMError: this is a recoverable
+    model-output problem (often a truncated reply), so core.draft() retries it
+    within the extraction budget and, if still unresolved, surfaces it to the
+    user via a needs_info DraftResponse. Subclasses LLMError so existing
+    `except LLMError` sites keep catching it.
+    """
+
+    def __init__(
+        self,
+        *,
+        missing: set[str],
+        present: list[str],
+        truncated: bool,
+    ) -> None:
+        self.missing = missing
+        self.present = present
+        self.truncated = truncated
+        missing_str = ", ".join(sorted(missing)) or "(none)"
+        present_str = ", ".join(present) or "(none)"
+        if truncated:
+            message = (
+                "The model returned an incomplete PBI: its response was cut off at the "
+                f"output-token limit. Got: {present_str}. Missing: {missing_str}."
+            )
+        else:
+            message = (
+                "The model returned an incomplete PBI: it omitted required fields. "
+                f"Got: {present_str}. Missing: {missing_str}."
+            )
+        super().__init__(message)

@@ -20,7 +20,7 @@ from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import append_to_discussion, create_pbi, fetch_work_items
 from pbi_agent.dup_detector import find_duplicates
 from pbi_agent.embeddings import make_embedding_provider
-from pbi_agent.errors import LLMError
+from pbi_agent.errors import IncompleteExtractionError, LLMError
 from pbi_agent.input_parser import _IMAGE_EXTS
 from pbi_agent.models import (
     AgentConfig,
@@ -71,6 +71,21 @@ def _format_findings_for_feedback(
     for i, e in enumerate(validator_errors, offset + 1):
         lines.append(f"{i}. [field: {e.field}] Validation error: {e.message}")
     return "\n".join(lines)
+
+
+def _format_extraction_error_feedback(exc: IncompleteExtractionError) -> str:
+    """Build retry-prompt feedback when the previous extraction was incomplete."""
+    missing_str = ", ".join(sorted(exc.missing)) or "(none)"
+    note = (
+        "Your previous response was cut off before all fields were produced."
+        if exc.truncated
+        else "Your previous response omitted required fields."
+    )
+    return (
+        f"{note} Missing: {missing_str}. Return ALL of: title, description, "
+        "acceptance_criteria, tags. Keep the description focused and concise so the "
+        "complete JSON fits within the response limit."
+    )
 
 
 def draft(
@@ -132,6 +147,7 @@ def draft(
 
     last_linter_findings: list[LinterFinding] = []
     last_val_errors: list[FieldError] = []
+    last_extraction_error: IncompleteExtractionError | None = None
 
     for attempt in range(1, max_attempts + 1):
         # ── Extract ───────────────────────────────────────────────────────────
@@ -150,7 +166,10 @@ def draft(
                     infer_tags=config.extraction.infer_tags,
                 )
             else:
-                feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
+                if last_extraction_error is not None:
+                    feedback = _format_extraction_error_feedback(last_extraction_error)
+                else:
+                    feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
                 draft_obj, tok_in, tok_out = _ext.extract_with_feedback(
                     text_content,
                     feedback,
@@ -163,6 +182,9 @@ def draft(
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
                 )
+            # Extraction succeeded — clear any prior incomplete-extraction state so
+            # a subsequent lint/validator retry uses the right feedback.
+            last_extraction_error = None
             # Apply title prepend before linting so linter sees the final title
             draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()
             ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
@@ -175,6 +197,41 @@ def draft(
                 llm_model=config.llm.extractor_model,
                 tokens_in=tok_in,
                 tokens_out=tok_out,
+            )
+        except IncompleteExtractionError as exc:
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="failed",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                error_class=type(exc).__name__,
+            )
+            # Recoverable model-output problem (often a truncated reply). Retry
+            # within the budget; only after it's exhausted surface needs_info so
+            # the caller (CLI/MCP) can ask the user for a hand. See DESIGN §7.4.
+            last_extraction_error = exc
+            last_linter_findings = []
+            last_val_errors = []
+            if attempt < max_attempts:
+                continue
+            cut_off = " (the model's reply was cut off)" if exc.truncated else ""
+            missing_str = ", ".join(sorted(exc.missing))
+            return DraftResponse(
+                status="needs_info",
+                draft=None,
+                missing=[
+                    MissingField(
+                        field="input",
+                        reason=str(exc),
+                        prompt=(
+                            f"Automatic extraction couldn't complete this PBI{cut_off}. "
+                            f"It still needs: {missing_str}. Paste a short summary or the key "
+                            "details to help it, then press Enter — or Ctrl-C to cancel."
+                        ),
+                    )
+                ],
             )
         except LLMError as exc:
             ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
