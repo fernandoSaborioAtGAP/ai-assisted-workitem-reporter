@@ -144,7 +144,8 @@ prepend             = "[Elekta-Mosaiq]"  # always prepended to user-supplied tit
 require_subtype_tag = true               # if true, validator requires a second [Tag] after prepend
 
 [duplicate_detection]
-mode                   = "semantic"   # "semantic" | "lexical"
+mode                   = "semantic"   # "semantic" | "lexical" — NOTE: not yet honored; both the
+                                      #   lexical (WIQL) and semantic (embedding) stages always run
 strong_match_threshold = 0.85
 weak_match_threshold   = 0.65
 search_scope           = "area_path"  # "area_path" | "project"
@@ -156,7 +157,7 @@ model           = "all-MiniLM-L6-v2"  # model identifier specific to provider
 api_key_env_var = ""                  # required only for cloud providers
 
 [llm]
-extractor_model           = "claude-opus-4-7"     # heavy field extraction from freeform input
+extractor_model           = "claude-sonnet-4-6"   # heavy field extraction from freeform input
 description_quality_model = "claude-sonnet-4-6"   # small structured judgment on description completeness
 novelty_judge_model       = "claude-sonnet-4-6"   # small structured judgment on whether new info exists
 api_key_env_var           = "ANTHROPIC_API_KEY"
@@ -167,6 +168,9 @@ extraction_max_attempts = 2           # 1 initial + 1 re-extraction with feedbac
 [telemetry]
 path = ""                             # empty = use default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl); explicit path overrides
 enabled = true                        # false disables telemetry recording entirely
+
+[extraction]
+infer_tags = false                    # if true, the LLM infers tags from input content; false = only explicit tags
 ```
 
 Relation aliases (`relation` field of each `relations` entry) resolve to ADO link type reference names:
@@ -197,7 +201,9 @@ CLI flag / MCP tool argument
     > prompt the user (strict mode)
 ```
 
-Example: `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` overrides the configured area path and parent for that invocation only.
+> **Not yet implemented.** Per-invocation overrides are the intended design but are not wired up in the current build: the CLI exposes no field-override flags (no `--area-path` / `--parent` / `--relation`), and the MCP `pbi_draft` `overrides` argument is accepted but ignored by `core.draft()`. Today the effective value is the config-file value (or, in strict mode, a prompt). Tracked in `BACKLOG.md`. The example below shows the intended future behavior.
+
+Example (intended): `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` would override the configured area path and parent for that invocation only.
 
 ---
 
@@ -373,7 +379,8 @@ All three tools are stateless. The client carries draft state across turns.
 Input:
   input: string | path        # freeform text, or path to file/directory
   attachments: list[path]     # additional files to attach (optional)
-  overrides: dict             # per-invocation field overrides (optional)
+  overrides: dict             # per-invocation field overrides (optional) — NOTE: accepted but
+                              #   not yet applied by core.draft(); see §4.3 and BACKLOG.md
 
 Output: DraftResponse (see §8.2)
 ```
@@ -601,7 +608,6 @@ Let `{base} = {org_url}/{project}` from configuration.
 | Fetch work item batch | `GET {base}/_apis/wit/workitems?ids=1,2,3&$expand=all&api-version=7.1` |
 | Validate area path | `GET {base}/_apis/wit/classificationnodes/Areas/...?api-version=7.1` |
 | Validate iteration path | `GET {base}/_apis/wit/classificationnodes/Iterations/...?api-version=7.1` |
-| Validate parent type | `GET {base}/_apis/wit/workitems/{id}?fields=System.WorkItemType&api-version=7.1` |
 | Upload attachment | `POST {base}/_apis/wit/attachments?fileName=...&api-version=7.1` (binary body); returns attachment URL |
 | Create PBI | `POST {base}/_apis/wit/workitems/$Product%20Backlog%20Item?api-version=7.1` (Content-Type: `application/json-patch+json`) |
 | Append to Discussion | `PATCH {base}/_apis/wit/workitems/{id}?api-version=7.1` setting `System.History` |
@@ -664,7 +670,7 @@ One `/relations/-` op is emitted per entry in the draft's `relations` list, with
 | 401 | Bad or expired PAT | Fail loud: "PAT is invalid. Set `<pat_env_var>` and rerun." |
 | 403 | PAT lacks Work Items scope | Fail loud with reference to required scope |
 | 404 (area/iteration) | Path doesn't exist in project | Surface as validation error with fuzzy suggestions from the classification tree |
-| 404 (parent) | Parent ID doesn't exist | Surface as validation error |
+| 404 (relation target) | A `relations[].id` doesn't exist | Not pre-validated; surfaces from the create call as an ADO API error |
 | 429 | Rate limited | Exponential backoff respecting `Retry-After` header; max 3 retries |
 | 5xx | ADO server issue | Retry twice with backoff, then fail with response body included in error |
 

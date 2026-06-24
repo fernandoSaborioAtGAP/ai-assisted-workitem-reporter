@@ -27,7 +27,7 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 
 ## 1. How to use this document
 
-The build is sliced into eight phases (§6). Each phase produces a runnable agent that does *something* end-to-end, so progress is verifiable at every step rather than after weeks of plumbing.
+The build is sliced into ten phases, 0–9 (§6). Each phase produces a runnable agent that does *something* end-to-end, so progress is verifiable at every step rather than after weeks of plumbing.
 
 For each phase, work in this order:
 
@@ -59,7 +59,8 @@ pbi-agent/
 │   └── pbi_agent/
 │       ├── __init__.py
 │       ├── config.py               # TOML loader, precedence chain (DESIGN §4)
-│       ├── models.py               # pydantic schemas: Draft, FieldError, LinterFinding, etc.
+│       ├── models.py               # pydantic schemas: Draft, Relation, FieldError, LinterFinding, etc.
+│       ├── relations.py            # work-item link-type aliases → ADO reference names (DESIGN §4.2)
 │       ├── errors.py               # exception hierarchy (§9)
 │       ├── core.py                 # public functions: draft(), submit(), search()
 │       ├── input_parser.py         # freeform dir → text + attachments (DESIGN §5.3)
@@ -263,7 +264,7 @@ Eight vertical slices. Each produces a runnable agent.
 **Reference**: DESIGN §10.1–10.4, §11.2
 
 **Definition of done**:
-- `uv run pbi-report --check` confirms ADO connectivity, area/iteration paths exist, parent (if configured) is a `Feature`
+- `uv run pbi-report --check` confirms ADO connectivity and that the area/iteration paths exist (relation targets are not pre-validated — ADO rejects invalid links at create time)
 - 401/403/404 surface as typed exceptions, not raw HTTP errors
 - Every ADO call appears as a `stage: "check"` or similar record in the per-invocation telemetry JSONL (see §8.5)
 - Integration tests pass against mocked ADO (`respx`)
