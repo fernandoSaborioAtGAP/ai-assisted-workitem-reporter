@@ -39,8 +39,7 @@ def _make_draft(**overrides: object) -> Draft:
         "area_path": f"{PROJECT}\\MyArea",
         "iteration_path": PROJECT,
         "tags": [],
-        "parent_id": None,
-        "related_ids": [],
+        "relations": [],
     }
     defaults.update(overrides)
     return Draft(**defaults)  # type: ignore[arg-type]

@@ -43,6 +43,20 @@ class ValidationResult(BaseModel):
     warnings: list[FieldError] = Field(default_factory=list)
 
 
+# ── Relation model (DESIGN §6) ────────────────────────────────────────────────
+
+
+class Relation(BaseModel):
+    """A link from the new PBI to another work item.
+
+    `relation` is a friendly alias (e.g. "parent", "related") or a raw ADO link
+    type reference name; resolved via pbi_agent.relations.resolve_relation_type.
+    """
+
+    id: int
+    relation: str = "related"
+
+
 # ── Draft model (DESIGN §8.2) ─────────────────────────────────────────────────
 
 
@@ -53,8 +67,7 @@ class Draft(BaseModel):
     area_path: str
     iteration_path: str
     tags: list[str] = Field(default_factory=list)
-    parent_id: int | None = None
-    related_ids: list[int] = Field(default_factory=list)
+    relations: list[Relation] = Field(default_factory=list)
     attachments: list[str] = Field(default_factory=list)
 
 
@@ -147,8 +160,7 @@ class AzureDevOpsConfig(BaseModel):
 class DefaultsConfig(BaseModel):
     area_path: str
     iteration_path: str
-    parent_id: int | None = None
-    related_ids: list[int] = Field(default_factory=list)
+    relations: list[Relation] = Field(default_factory=list)
 
 
 class TitleConfig(BaseModel):

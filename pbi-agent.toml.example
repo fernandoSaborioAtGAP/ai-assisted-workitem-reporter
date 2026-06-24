@@ -13,10 +13,22 @@ pat_env_var    = "ADO_PAT"                     # name of env var holding the PAT
 area_path      = '<area\path\here>'
 iteration_path = '<iteration\path\here>'
 
-# Optional default parent Feature ID. Comment out to skip.
-# parent_id    = 12345
-
-related_ids    = []                            # optional list of related work item IDs
+# Work items to link the new PBI to. Each entry is { id, relation }. Optional.
+# `relation` accepts a friendly alias or a raw ADO link reference name; it defaults to
+# "related" if omitted. Supported aliases:
+#   parent        -> System.LinkTypes.Hierarchy-Reverse
+#   child         -> System.LinkTypes.Hierarchy-Forward
+#   related       -> System.LinkTypes.Related
+#   predecessor   -> System.LinkTypes.Dependency-Reverse
+#   successor     -> System.LinkTypes.Dependency-Forward
+#   duplicate     -> System.LinkTypes.Duplicate-Forward
+#   duplicate-of  -> System.LinkTypes.Duplicate-Reverse
+#   tests         -> Microsoft.VSTS.Common.TestedBy-Reverse
+#   tested-by     -> Microsoft.VSTS.Common.TestedBy-Forward
+#   affects       -> Microsoft.VSTS.Common.Affects-Forward
+#   affected-by   -> Microsoft.VSTS.Common.Affects-Reverse
+# Any other value passes through unchanged as a raw reference name.
+# relations    = [{ id = 12345, relation = "parent" }, { id = 67890, relation = "related" }]
 
 [title]
 prepend             = "[<your prepend tag>]"   # always prepended to user-supplied title

@@ -133,8 +133,11 @@ pat_env_var    = "ADO_PAT"          # PAT is read from this env var; never store
 [defaults]
 area_path      = 'WebMAP - Elekta - MosaiQ\Testing Backlog Orchestrator'
 iteration_path = 'WebMAP - Elekta - MosaiQ'
-parent_id      = 786022             # optional
-related_ids    = []                 # optional
+# Work items to link the new PBI to. Optional. Each entry is { id, relation }.
+# `relation` is a friendly alias (table below) or a raw ADO link reference name;
+# defaults to "related". The compact inline form below is equivalent to repeated
+# [[defaults.relations]] table blocks.
+relations      = [{ id = 786022, relation = "parent" }]
 
 [title]
 prepend             = "[Elekta-Mosaiq]"  # always prepended to user-supplied title
@@ -165,6 +168,24 @@ extraction_max_attempts = 2           # 1 initial + 1 re-extraction with feedbac
 path = ""                             # empty = use default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl); explicit path overrides
 enabled = true                        # false disables telemetry recording entirely
 ```
+
+Relation aliases (`relation` field of each `relations` entry) resolve to ADO link type reference names:
+
+| Alias | ADO reference name |
+| --- | --- |
+| `parent` | `System.LinkTypes.Hierarchy-Reverse` |
+| `child` | `System.LinkTypes.Hierarchy-Forward` |
+| `related` (default) | `System.LinkTypes.Related` |
+| `predecessor` | `System.LinkTypes.Dependency-Reverse` |
+| `successor` | `System.LinkTypes.Dependency-Forward` |
+| `duplicate` | `System.LinkTypes.Duplicate-Forward` |
+| `duplicate-of` | `System.LinkTypes.Duplicate-Reverse` |
+| `tests` | `Microsoft.VSTS.Common.TestedBy-Reverse` |
+| `tested-by` | `Microsoft.VSTS.Common.TestedBy-Forward` |
+| `affects` | `Microsoft.VSTS.Common.Affects-Forward` |
+| `affected-by` | `Microsoft.VSTS.Common.Affects-Reverse` |
+
+Any value not in the table passes through unchanged, so a raw reference name (e.g. `System.LinkTypes.Related`) is accepted directly. Relation targets are not pre-validated — ADO rejects invalid links at create time.
 
 ### 4.3 Precedence
 
@@ -240,8 +261,7 @@ For **batch mode** (`--batch`), every immediate subdirectory is treated as its o
 | `description` | ✓ | LLM-extracted from input + embedded attachments | Rich text/HTML; images referenced by attachment URL |
 | `acceptance_criteria` | ✓ | LLM-extracted | Bullet list, minimum 1 item, each ≥ 5 words |
 | `tags` | ✗ | LLM-suggested from input content | Semicolon-separated in ADO; alphanumeric + spaces, ≤ 40 chars each |
-| `parent_id` | ✗ | Config default or per-invocation override | If specified, must be a valid `Feature` work item in the project |
-| `related_ids` | ✗ | Config default or per-invocation override | List of related work item IDs |
+| `relations` | ✗ | Config default or per-invocation override | List of `{ id, relation }` links to other work items; `relation` is a friendly alias (§4.2) or raw ADO link reference name, defaulting to `related`. Not pre-validated |
 | `effort` | ✗ | Not set at report time | Filled by team during refinement |
 | `state` | (auto) | `New` on create | Not user-provided |
 | `reason` | (auto) | `New` on create | Not user-provided |
@@ -298,7 +318,7 @@ Each field has a check; failures produce structured errors the caller surfaces t
 | `acceptance_criteria` | ≥ 1 bullet; each ≥ 5 words | "What needs to be true for this to be considered done? List one or more criteria." |
 | `area_path` | Resolves via ADO API to a valid area in the project | "Area path `X` doesn't exist. Closest matches: `Y`, `Z`." |
 | `iteration_path` | Resolves via ADO API to a valid iteration in the project | Same pattern. |
-| `parent_id` | If provided: must be a valid work item in the project of type `Feature` | "Parent `#N` is type `Task`, not `Feature`. Provide a Feature ID or omit." |
+| `relations` | Not pre-validated; ADO rejects invalid link targets/types at create time | — |
 | `tags` | Optional; if provided, each is alphanumeric + spaces, ≤ 40 chars | "Tag `X` is too long or has invalid characters." |
 
 ### 7.3 Description quality check
@@ -388,7 +408,7 @@ Output: SearchResponse (see §8.4)
     "acceptance_criteria": ["..."],
     "area_path": "...",
     "iteration_path": "...",
-    "parent_id": 786022,
+    "relations": [{ "id": 786022, "relation": "parent" }],
     "tags": ["Zero Stubs"],
     "attachments": ["path1.png", "path2.txt"]
   },
@@ -620,6 +640,8 @@ Keywords are extracted from the new draft's title and description (top 5–10 di
   }}
 ]
 ```
+
+One `/relations/-` op is emitted per entry in the draft's `relations` list, with `rel` set to the resolved link reference name (alias table in §4.2). The example above shows a single `parent` relation.
 
 ### 10.6 Append-to-Discussion body
 

@@ -22,6 +22,7 @@ from pbi_agent.models import (
     DuplicateDetectionConfig,
     EmbeddingConfig,
     LlmConfig,
+    Relation,
     RetryConfig,
     TelemetryConfig,
     TitleConfig,
@@ -47,8 +48,7 @@ def _make_draft(**overrides: object) -> Draft:
         "area_path": f"{PROJECT}\\MyArea",
         "iteration_path": PROJECT,
         "tags": ["regression"],
-        "parent_id": 123,
-        "related_ids": [],
+        "relations": [Relation(id=123, relation="parent")],
     }
     defaults.update(overrides)
     return Draft(**defaults)  # type: ignore[arg-type]
@@ -60,7 +60,7 @@ def _make_config() -> AgentConfig:
         defaults=DefaultsConfig(
             area_path=f"{PROJECT}\\MyArea",
             iteration_path=PROJECT,
-            parent_id=123,
+            relations=[Relation(id=123, relation="parent")],
         ),
         title=TitleConfig(prepend="[Prepend]", require_subtype_tag=False),
         duplicate_detection=DuplicateDetectionConfig(),
@@ -119,18 +119,19 @@ async def test_create_pbi_includes_parent_link() -> None:
 
     respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
 
-    draft = _make_draft(parent_id=123)
+    draft = _make_draft(relations=[Relation(id=123, relation="parent")])
     client = _make_client()
     await create_pbi(client, draft)
 
     relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
     assert len(relations) == 1
+    assert relations[0]["value"]["rel"] == "System.LinkTypes.Hierarchy-Reverse"
     assert "workItems/123" in relations[0]["value"]["url"]
 
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_create_pbi_no_parent_link_when_none() -> None:
+async def test_create_pbi_no_links_when_empty() -> None:
     captured: dict[str, object] = {}
 
     async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
@@ -139,12 +140,40 @@ async def test_create_pbi_no_parent_link_when_none() -> None:
 
     respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
 
-    draft = _make_draft(parent_id=None)
+    draft = _make_draft(relations=[])
     client = _make_client()
     await create_pbi(client, draft)
 
     relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
     assert len(relations) == 0
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_create_pbi_includes_multiple_relation_kinds() -> None:
+    captured: dict[str, object] = {}
+
+    async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
+        captured["body"] = json.loads(request.content)
+        return Response(200, json={"id": 99004, "fields": {}})
+
+    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+
+    draft = _make_draft(
+        relations=[
+            Relation(id=123, relation="parent"),
+            Relation(id=456, relation="related"),
+            Relation(id=789, relation="System.LinkTypes.Dependency-Forward"),
+        ]
+    )
+    client = _make_client()
+    await create_pbi(client, draft)
+
+    relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
+    by_url = {op["value"]["url"].rsplit("/", 1)[-1]: op["value"]["rel"] for op in relations}
+    assert by_url["123"] == "System.LinkTypes.Hierarchy-Reverse"
+    assert by_url["456"] == "System.LinkTypes.Related"
+    assert by_url["789"] == "System.LinkTypes.Dependency-Forward"  # raw passthrough
 
 
 # ── validator (existence-only) ────────────────────────────────────────────────
@@ -200,7 +229,7 @@ pat_env_var = "ADO_PAT"
 [defaults]
 area_path      = "{PROJECT}\\\\MyArea"
 iteration_path = "{PROJECT}"
-parent_id      = 123
+relations      = [{{ id = 123, relation = "parent" }}]
 
 [title]
 prepend             = "[Test]"
@@ -242,8 +271,7 @@ _FAKE_DRAFT = Draft(
     area_path=f"{PROJECT}\\MyArea",
     iteration_path=PROJECT,
     tags=[],
-    parent_id=123,
-    related_ids=[],
+    relations=[Relation(id=123, relation="parent")],
 )
 
 _FAKE_EXTRACT_RETURN = (_FAKE_DRAFT, 500, 100)

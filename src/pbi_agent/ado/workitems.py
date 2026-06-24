@@ -1,7 +1,7 @@
 """ADO work item operations: create, patch, fetch.
 
 Phase 1 implements: fetch_work_items, validate_area_path,
-    validate_iteration_path, validate_parent_type.
+    validate_iteration_path.
 Phase 2 implements: create_pbi.
 Phase 6 implements: append_to_discussion.
 See DESIGN §10.3, §10.5, §10.6.
@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import urllib.parse
 from typing import TYPE_CHECKING
+
+from pbi_agent.relations import resolve_relation_type
 
 if TYPE_CHECKING:
     from pbi_agent.ado.client import AdoClient
@@ -53,16 +55,6 @@ async def validate_iteration_path(client: AdoClient, iteration_path: str) -> boo
     return True
 
 
-async def validate_parent_type(client: AdoClient, parent_id: int) -> str:
-    """Return the work item type of the given ID (e.g. 'Feature', 'Task')."""
-    result = await client.get(
-        f"_apis/wit/workitems/{parent_id}",
-        **{"fields": "System.WorkItemType"},
-    )
-    fields = result.get("fields", {})
-    return str(fields.get("System.WorkItemType", ""))
-
-
 async def create_pbi(
     client: AdoClient,
     draft: Draft,
@@ -87,14 +79,14 @@ async def create_pbi(
             {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(draft.tags)}
         )
 
-    if draft.parent_id is not None:
+    for rel in draft.relations:
         patch_doc.append(
             {
                 "op": "add",
                 "path": "/relations/-",
                 "value": {
-                    "rel": "System.LinkTypes.Hierarchy-Reverse",
-                    "url": f"{client.org_url}/_apis/wit/workItems/{draft.parent_id}",
+                    "rel": resolve_relation_type(rel.relation),
+                    "url": f"{client.org_url}/_apis/wit/workItems/{rel.id}",
                 },
             }
         )

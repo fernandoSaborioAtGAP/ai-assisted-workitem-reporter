@@ -27,7 +27,6 @@ from pbi_agent.ado.client import AdoClient
 from pbi_agent.ado.workitems import (
     validate_area_path,
     validate_iteration_path,
-    validate_parent_type,
 )
 from pbi_agent.config import load_config
 from pbi_agent.errors import AdoAuthError, AdoNotFoundError, ConfigError, PbiAgentError
@@ -146,8 +145,9 @@ def _print_preview(draft_obj: Draft, attachment_paths: list[Path] | None = None)
     print(f"  Title:  {draft_obj.title}", file=sys.stderr)
     print(f"  Area:   {draft_obj.area_path}", file=sys.stderr)
     print(f"  Sprint: {draft_obj.iteration_path}", file=sys.stderr)
-    if draft_obj.parent_id:
-        print(f"  Parent: #{draft_obj.parent_id}", file=sys.stderr)
+    if draft_obj.relations:
+        links = ", ".join(f"{r.relation} #{r.id}" for r in draft_obj.relations)
+        print(f"  Links:  {links}", file=sys.stderr)
     if draft_obj.tags:
         print(f"  Tags:   {', '.join(draft_obj.tags)}", file=sys.stderr)
     for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
@@ -317,44 +317,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
             error_class="AdoNotFoundError",
         )
 
-    # Validate parent work item type (if configured)
-    if cfg.defaults.parent_id is not None:
-        parent_id = cfg.defaults.parent_id
-        parent_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-        try:
-            work_item_type = await validate_parent_type(client, parent_id)
-            if work_item_type != "Feature":
-                errors.append(
-                    f"parent_id {parent_id} is type '{work_item_type}', not 'Feature'. "
-                    "Provide a Feature work item ID or omit parent_id."
-                )
-                recorder.record(
-                    "check",
-                    outcome="failed",
-                    ado_status=200,
-                    ts_start=parent_start,
-                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
-                    error_class="WrongParentType",
-                )
-            else:
-                print(f"  [OK] parent_id {parent_id} is a Feature", file=sys.stderr)
-                recorder.record(
-                    "check",
-                    outcome="ok",
-                    ado_status=200,
-                    ts_start=parent_start,
-                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
-                )
-        except AdoNotFoundError as exc:
-            errors.append(f"parent_id {parent_id} does not exist in ADO ({exc.status}).")
-            recorder.record(
-                "check",
-                outcome="failed",
-                ado_status=exc.status,
-                ts_start=parent_start,
-                ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
-                error_class="AdoNotFoundError",
-            )
+    # Relation targets are not pre-validated; ADO rejects invalid links at create time.
 
     return errors
 

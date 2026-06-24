@@ -12,7 +12,7 @@ import anthropic
 from anthropic.types import ToolParam
 
 from pbi_agent.errors import IncompleteExtractionError, LLMError, _extract_llm_message
-from pbi_agent.models import Draft
+from pbi_agent.models import Draft, Relation
 from pbi_agent.prompts import load_prompt
 
 _REQUIRED_KEYS = {"title", "description", "acceptance_criteria", "tags"}
@@ -164,8 +164,7 @@ def _build_draft(
     *,
     area_path: str,
     iteration_path: str,
-    parent_id: int | None,
-    related_ids: list[int],
+    relations: list[Relation],
 ) -> Draft:
     raw_ac = data.get("acceptance_criteria", [])
     raw_tags = data.get("tags", [])
@@ -178,8 +177,7 @@ def _build_draft(
         tags=tags,
         area_path=area_path,
         iteration_path=iteration_path,
-        parent_id=parent_id,
-        related_ids=related_ids,
+        relations=relations,
     )
 
 
@@ -190,8 +188,7 @@ def extract(
     api_key: str,
     area_path: str,
     iteration_path: str,
-    parent_id: int | None = None,
-    related_ids: list[int] | None = None,
+    relations: list[Relation] | None = None,
     require_subtype_tag: bool = False,
     infer_tags: bool = False,
 ) -> tuple[Draft, int, int]:
@@ -227,8 +224,7 @@ def extract(
         data,
         area_path=area_path,
         iteration_path=iteration_path,
-        parent_id=parent_id,
-        related_ids=related_ids or [],
+        relations=relations or [],
     )
     return draft, response.usage.input_tokens, response.usage.output_tokens
 
@@ -241,8 +237,7 @@ def extract_with_feedback(
     api_key: str,
     area_path: str,
     iteration_path: str,
-    parent_id: int | None = None,
-    related_ids: list[int] | None = None,
+    relations: list[Relation] | None = None,
     require_subtype_tag: bool = False,
     infer_tags: bool = False,
 ) -> tuple[Draft, int, int]:
@@ -278,7 +273,6 @@ def extract_with_feedback(
         data,
         area_path=area_path,
         iteration_path=iteration_path,
-        parent_id=parent_id,
-        related_ids=related_ids or [],
+        relations=relations or [],
     )
     return draft, response.usage.input_tokens, response.usage.output_tokens

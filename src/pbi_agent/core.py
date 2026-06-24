@@ -160,8 +160,7 @@ def draft(
                     api_key=api_key,
                     area_path=config.defaults.area_path,
                     iteration_path=config.defaults.iteration_path,
-                    parent_id=config.defaults.parent_id,
-                    related_ids=list(config.defaults.related_ids),
+                    relations=list(config.defaults.relations),
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
                 )
@@ -177,8 +176,7 @@ def draft(
                     api_key=api_key,
                     area_path=config.defaults.area_path,
                     iteration_path=config.defaults.iteration_path,
-                    parent_id=config.defaults.parent_id,
-                    related_ids=list(config.defaults.related_ids),
+                    relations=list(config.defaults.relations),
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
                 )

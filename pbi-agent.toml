@@ -11,10 +11,11 @@ pat_env_var    = "ADO_PAT"
 area_path      = 'WebMAP - Elekta - MosaiQ\WebMap - Elekta - Code Conversion'
 iteration_path = 'WebMAP - Elekta - MosaiQ'
 
-# Default parent Feature work item. Comment out to omit, or override per invocation with --parent.
-parent_id      = 792547
-
-related_ids    = []
+# Work items to link the new PBI to. Each entry is { id, relation }.
+# `relation` accepts a friendly alias (parent, child, related, predecessor, successor,
+# duplicate, duplicate-of, tests, tested-by, affects, affected-by) or a raw ADO link
+# reference name (e.g. "System.LinkTypes.Related"). Default relation is "related".
+relations      = [{ id = 792547, relation = "parent" }]
 
 [title]
 prepend             = "[Elekta-Mosaiq]"
