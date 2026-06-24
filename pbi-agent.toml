@@ -8,7 +8,7 @@ pat_env_var    = "ADO_PAT"
 
 [defaults]
 # Paths with backslashes use single-quoted (literal) TOML strings so backslashes don't need escaping.
-area_path      = 'WebMAP - Elekta - MosaiQ\Testing Backlog Orchestrator'
+area_path      = 'WebMAP - Elekta - MosaiQ\WebMap - Elekta - Code Conversion'
 iteration_path = 'WebMAP - Elekta - MosaiQ'
 
 # Default parent Feature work item. Comment out to omit, or override per invocation with --parent.
@@ -17,7 +17,7 @@ parent_id      = 792547
 related_ids    = []
 
 [title]
-prepend             = "[Elekta-Mosaiq] [Test PBI] [Ignore]"
+prepend             = "[Elekta-Mosaiq]"
 require_subtype_tag = true                # if true, validator requires a second [Tag] after the prepend
 
 [duplicate_detection]
