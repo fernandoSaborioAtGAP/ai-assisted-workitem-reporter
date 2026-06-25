@@ -302,6 +302,7 @@ def test_cli_report_creates_pbi(
         dry_run=False,
         json_output=False,
         batch=False,
+        no_report=True,
     )
 
     with (
@@ -335,6 +336,7 @@ def test_cli_report_missing_input_file(
         dry_run=False,
         json_output=False,
         batch=False,
+        no_report=True,
     )
     exit_code = _cmd_report(args)
 

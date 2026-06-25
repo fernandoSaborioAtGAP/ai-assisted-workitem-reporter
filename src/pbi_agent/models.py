@@ -202,6 +202,11 @@ class ExtractionConfig(BaseModel):
     infer_tags: bool = False
 
 
+class ReportConfig(BaseModel):
+    enabled: bool = True
+    dir: str = "results"  # relative to the current working directory
+
+
 class AgentConfig(BaseModel):
     azure_devops: AzureDevOpsConfig
     defaults: DefaultsConfig
@@ -212,3 +217,4 @@ class AgentConfig(BaseModel):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
+    report: ReportConfig = Field(default_factory=ReportConfig)

@@ -116,6 +116,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
     )
     parser.add_argument(
+        "--no-report",
+        dest="no_report",
+        action="store_true",
+        help="Do not write a Markdown report file to the results directory for this run.",
+    )
+    parser.add_argument(
         "--search",
         action="store_true",
         help=(
@@ -183,49 +189,144 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"  Reason: {resp.get('reason', '')}")
 
 
+def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Derive display fields for one result, shared by the terminal table and report file.
+
+    Returns: source, outcome, pbi_id (int|None), url (str|None),
+             pbi_display ("#123" | "—"), title, details.
+    """
+    outcome = item["outcome"]
+    source = Path(item["path"]).name
+    pbi_id = item["pbi_id"]
+    resp = item["response"] or {}
+
+    if outcome == "failed":
+        title = source
+    elif outcome == "dry-run":
+        draft = item.get("draft") or {}
+        title = draft.get("title", source) if isinstance(draft, dict) else source
+    else:
+        title = resp.get("title", source)
+
+    if outcome == "failed":
+        details = item.get("error") or ""
+    elif outcome == "no-op":
+        details = resp.get("reason", "")
+    elif outcome == "appended":
+        details = resp.get("comment_added", "")
+    else:
+        details = ""
+
+    return {
+        "source": source,
+        "outcome": outcome,
+        "pbi_id": pbi_id,
+        "url": item.get("url"),
+        "pbi_display": f"#{pbi_id}" if pbi_id is not None else "—",
+        "title": title,
+        "details": details,
+    }
+
+
+def _summary_line(results: list[dict[str, Any]]) -> str:
+    """Build the '<N> processed — …' summary line shared by terminal and report file."""
+    counts: dict[str, int] = {}
+    for item in results:
+        counts[item["outcome"]] = counts.get(item["outcome"], 0) + 1
+    parts = [
+        f"{counts[label]} {label}"
+        for label in ("created", "appended", "no-op", "dry-run", "failed")
+        if counts.get(label)
+    ]
+    return f"{len(results)} processed — {', '.join(parts) if parts else 'none'}"
+
+
 def _print_batch_report(results: list[dict[str, Any]]) -> None:
     """Print batch summary table to stdout."""
+    col_source = 28
     col_outcome = 11
     col_id = 10
-    col_title = 60
+    col_title = 50
 
-    header = f"{'Outcome':<{col_outcome}}  {'PBI ID':<{col_id}}  Title"
-    sep = f"{'-' * col_outcome}  {'-' * col_id}  {'-' * col_title}"
+    def _trunc(text: str, width: int) -> str:
+        return text if len(text) <= width else text[: width - 1] + "…"
+
+    header = f"{'Source':<{col_source}}  {'Outcome':<{col_outcome}}  {'PBI ID':<{col_id}}  Title"
+    sep = f"{'-' * col_source}  {'-' * col_outcome}  {'-' * col_id}  {'-' * col_title}"
     print()
     print(header)
     print(sep)
 
-    counts: dict[str, int] = {"created": 0, "appended": 0, "no-op": 0, "dry-run": 0, "failed": 0}
-
     for item in results:
-        outcome = item["outcome"]
-        counts[outcome] = counts.get(outcome, 0) + 1
-        pbi_id = f"#{item['pbi_id']}" if item["pbi_id"] is not None else "—"
-        resp = item["response"] or {}
-        if outcome == "failed":
-            dirname = Path(item["path"]).name
-            title = f"{dirname}: {item['error']}" if item["error"] else dirname
-        elif outcome == "dry-run":
-            draft = item.get("draft") or {}
-            title = (
-                draft.get("title", Path(item["path"]).name)
-                if isinstance(draft, dict)
-                else Path(item["path"]).name
-            )
-        else:
-            title = resp.get("title", Path(item["path"]).name)
-        if len(title) > col_title:
-            title = title[: col_title - 1] + "…"
-        print(f"{outcome:<{col_outcome}}  {pbi_id:<{col_id}}  {title}")
+        f = _row_fields(item)
+        # Failed rows have no real title; surface the error in the Title column instead.
+        title = f["details"] if f["outcome"] == "failed" and f["details"] else f["title"]
+        source = _trunc(f["source"], col_source)
+        title = _trunc(title, col_title)
+        print(
+            f"{source:<{col_source}}  {f['outcome']:<{col_outcome}}  "
+            f"{f['pbi_display']:<{col_id}}  {title}"
+        )
 
-    total = len(results)
-    summary_parts = []
-    for label in ("created", "appended", "no-op", "dry-run", "failed"):
-        n = counts.get(label, 0)
-        if n:
-            summary_parts.append(f"{n} {label}")
     print(sep)
-    print(f"{total} processed — {', '.join(summary_parts) if summary_parts else 'none'}")
+    print(_summary_line(results))
+
+
+def _slug(text: str) -> str:
+    """Filesystem-safe slug for a report filename component."""
+    safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in text).strip()
+    return safe.replace(" ", "_") or "report"
+
+
+def _md_cell(text: str) -> str:
+    """Escape a value for use inside a Markdown table cell."""
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+
+
+def _write_report_file(
+    results: list[dict[str, Any]],
+    *,
+    source_label: str,
+    dry_run: bool,
+    cfg: AgentConfig,
+    no_report: bool,
+) -> Path | None:
+    """Write a Markdown report of the run to <cwd>/<report.dir>. Return its path or None.
+
+    Returns None (writing nothing) when suppressed via --no-report or [report].enabled.
+    """
+    if no_report or not cfg.report.enabled:
+        return None
+
+    out_dir = Path.cwd() / cfg.report.dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    out_path = out_dir / f"{_slug(source_label)}-{now.strftime('%Y%m%dT%H%M%S')}.md"
+
+    lines: list[str] = ["# PBI report", ""]
+    lines.append(f"- Source: `{source_label}`")
+    lines.append(f"- Generated: {now.strftime('%Y-%m-%d %H:%M:%S')}")
+    if dry_run:
+        lines.append("- Mode: dry run — nothing submitted")
+    lines += [
+        "",
+        "| Source | Outcome | PBI ID | Title | Details |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for item in results:
+        f = _row_fields(item)
+        if f["url"] and f["pbi_id"] is not None:
+            pbi_md = f"[#{f['pbi_id']}]({f['url']})"
+        else:
+            pbi_md = f["pbi_display"]
+        lines.append(
+            f"| {_md_cell(f['source'])} | {f['outcome']} | {pbi_md} "
+            f"| {_md_cell(f['title'])} | {_md_cell(f['details'])} |"
+        )
+    lines += ["", _summary_line(results), ""]
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
 
 
 async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
@@ -505,6 +606,16 @@ def _cmd_report(args: argparse.Namespace) -> int:
         show_preview=not args.json_output,
     )
 
+    report_path = _write_report_file(
+        [item],
+        source_label=args.input.name,
+        dry_run=args.dry_run,
+        cfg=cfg,
+        no_report=args.no_report,
+    )
+    if report_path is not None:
+        print(f"Report written to {report_path}", file=sys.stderr)
+
     if item["outcome"] == "failed":
         if item["needs_info"] is not None:
             # --non-interactive always emits structured error JSON to stdout
@@ -576,6 +687,16 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         print(_json.dumps(results, indent=2))
     else:
         _print_batch_report(results)
+
+    report_path = _write_report_file(
+        results,
+        source_label=batch_dir.name,
+        dry_run=args.dry_run,
+        cfg=cfg,
+        no_report=args.no_report,
+    )
+    if report_path is not None:
+        print(f"Report written to {report_path}", file=sys.stderr)
 
     failed_count = sum(1 for r in results if r["outcome"] == "failed")
     return 1 if failed_count else 0

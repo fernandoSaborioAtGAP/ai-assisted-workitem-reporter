@@ -83,6 +83,9 @@ def _make_args(config: Path, input_path: Path, **kwargs: object) -> argparse.Nam
         "dry_run": False,
         "json_output": False,
         "batch": False,
+        # Default off in tests so runs don't litter the cwd with results/; report-file
+        # tests opt in explicitly (no_report=False) and chdir into tmp_path.
+        "no_report": True,
     }
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
@@ -383,3 +386,165 @@ def test_single_item_non_interactive_needs_info_json(
     data = json.loads(captured.out)
     assert data["status"] == "needs_info"
     assert any(m["field"] == "title" for m in data["missing"])
+
+
+# ── Report: terminal Source column ────────────────────────────────────────────
+
+
+def test_batch_table_shows_source_column(
+    config_file: Path,
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The terminal table has a Source column listing each subdirectory name."""
+    batch_dir = tmp_path / "issues"
+    batch_dir.mkdir()
+    for name in ("issue-a", "issue-b"):
+        d = batch_dir / name
+        d.mkdir()
+        (d / "description.md").write_text("A bug.", encoding="utf-8")
+
+    args = _make_args(config_file, batch_dir, batch=True)
+
+    with (
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        _cmd_batch(args)
+
+    out = capsys.readouterr().out
+    assert "Source" in out
+    assert "issue-a" in out
+    assert "issue-b" in out
+
+
+# ── Report: persisted Markdown file ───────────────────────────────────────────
+
+
+def test_batch_writes_markdown_report(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    """A batch run writes results/<source>-<ts>.md with a row per subdir and PBI links."""
+    work_dir = tmp_path / "cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    batch_dir = tmp_path / "issues"
+    batch_dir.mkdir()
+    for name in ("issue-a", "issue-b"):
+        d = batch_dir / name
+        d.mkdir()
+        (d / "description.md").write_text("A bug.", encoding="utf-8")
+
+    args = _make_args(config_file, batch_dir, batch=True, no_report=False)
+
+    with (
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        rc = _cmd_batch(args)
+
+    assert rc == 0
+    reports = list((work_dir / "results").glob("issues-*.md"))
+    assert len(reports) == 1
+    text = reports[0].read_text(encoding="utf-8")
+    assert "| Source | Outcome | PBI ID | Title | Details |" in text
+    assert "issue-a" in text and "issue-b" in text
+    # PBI ID rendered as a clickable link to the ADO work item.
+    assert "[#800001](https://dev.azure.com/testorg/TestProject/_workitems/edit/800001)" in text
+    assert "2 processed — 2 created" in text
+
+
+def test_no_report_flag_suppresses_file(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    """--no-report writes no file even though reporting is enabled in config."""
+    work_dir = tmp_path / "cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    batch_dir = tmp_path / "issues"
+    batch_dir.mkdir()
+    (batch_dir / "issue-a").mkdir()
+    (batch_dir / "issue-a" / "description.md").write_text("A bug.", encoding="utf-8")
+
+    args = _make_args(config_file, batch_dir, batch=True, no_report=True)
+
+    with (
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        _cmd_batch(args)
+
+    assert not (work_dir / "results").exists()
+
+
+def test_report_disabled_in_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    """[report].enabled = false suppresses the report file globally."""
+    config_path = tmp_path / "pbi-agent.toml"
+    config_path.write_text(_CONFIG_TOML + "\n[report]\nenabled = false\n", encoding="utf-8")
+
+    work_dir = tmp_path / "cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    batch_dir = tmp_path / "issues"
+    batch_dir.mkdir()
+    (batch_dir / "issue-a").mkdir()
+    (batch_dir / "issue-a" / "description.md").write_text("A bug.", encoding="utf-8")
+
+    args = _make_args(config_path, batch_dir, batch=True, no_report=False)
+
+    with (
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        _cmd_batch(args)
+
+    assert not (work_dir / "results").exists()
+
+
+def test_single_run_writes_report(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    """A single (non-batch) run also writes a one-row report file."""
+    work_dir = tmp_path / "cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    issue_dir = tmp_path / "issue"
+    issue_dir.mkdir()
+    (issue_dir / "description.md").write_text("Login crashes.", encoding="utf-8")
+
+    args = _make_args(config_file, issue_dir, no_report=False)
+
+    with (
+        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        rc = _cmd_report(args)
+
+    assert rc == 0
+    reports = list((work_dir / "results").glob("issue-*.md"))
+    assert len(reports) == 1
+    text = reports[0].read_text(encoding="utf-8")
+    assert "1 processed — 1 created" in text

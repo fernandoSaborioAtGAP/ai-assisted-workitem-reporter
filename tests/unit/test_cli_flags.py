@@ -77,6 +77,8 @@ def _make_args(config_file: Path, input_path: Path, **kwargs: object) -> argpars
         "dry_run": False,
         "json_output": False,
         "batch": False,
+        # Off by default in tests so command runs don't write results/ into the cwd.
+        "no_report": True,
     }
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)

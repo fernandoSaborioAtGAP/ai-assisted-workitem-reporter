@@ -54,3 +54,23 @@ def test_extraction_infer_tags_can_be_set_true(tmp_path: Path) -> None:
     cfg_file.write_text(_MINIMAL_TOML + "\n[extraction]\ninfer_tags = true\n", encoding="utf-8")
     cfg = load_config(cfg_file)
     assert cfg.extraction.infer_tags is True
+
+
+def test_report_defaults(tmp_path: Path) -> None:
+    """ReportConfig defaults to enabled with dir='results' when [report] is absent."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML, encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.report.enabled is True
+    assert cfg.report.dir == "results"
+
+
+def test_report_overrides(tmp_path: Path) -> None:
+    """[report] overrides enabled and dir."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(
+        _MINIMAL_TOML + '\n[report]\nenabled = false\ndir = "out/reports"\n', encoding="utf-8"
+    )
+    cfg = load_config(cfg_file)
+    assert cfg.report.enabled is False
+    assert cfg.report.dir == "out/reports"

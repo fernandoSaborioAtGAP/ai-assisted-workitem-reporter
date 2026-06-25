@@ -694,18 +694,26 @@ After `pbi_submit` completes, the response shapes defined in §8.3 are returned.
 
 ### 11.1 Batch mode reporting
 
-In batch mode, the agent processes items sequentially and accumulates per-item results. Partial failures do not abort the batch. The final report lists every item with its outcome:
+In batch mode, the agent processes items sequentially and accumulates per-item results. Partial failures do not abort the batch. The final report is a table whose leftmost column is the **source subdirectory**, so every row is traceable back to its input:
 
 ```
-Batch processed 5 items:
-  ✓ created     #791987  (issue-1/)
-  ✓ appended    #787869  (issue-2/)
-  ✓ no-op       #787869  (issue-3/)
-  ✓ created     #791988  (issue-4/)
-  ✗ failed      —        (issue-5/)  reason: description missing
+Source                        Outcome      PBI ID      Title
+----------------------------  -----------  ----------  --------------------------------------------------
+issue-1                       created      #791987     [Elekta-Mosaiq] [Bug] …
+issue-2                       appended     #787869     [Elekta-Mosaiq] [Bug] …
+issue-3                       no-op        #787869     [Elekta-Mosaiq] [Bug] …
+issue-5                       failed       —           description missing
+----------------------------  -----------  ----------  --------------------------------------------------
+4 processed — 1 created, 1 appended, 1 no-op, 1 failed
 ```
 
 In `--json` batch mode, the output is an array of per-item SubmitResponse objects (or error objects).
+
+### 11.1.1 Persisted report file
+
+In addition to the terminal output, both single and batch runs write a Markdown report to a subdirectory of the current working directory (default `results/`, configurable via `[report].dir`). The file is named `<source>-<timestamp>.md`, where `<source>` is the batch directory name (batch) or the input file name (single), so reports never clobber each other and remain matchable to their run. The report contains a table with columns `Source | Outcome | PBI ID | Title | Details`, where PBI ID is a clickable link to the ADO work item and Details carries the failure reason, no-op reason, or appended-comment summary. The trailing line repeats the `<N> processed — …` summary.
+
+Report writing is on by default. It is suppressed for a single run with `--no-report`, or globally by setting `[report].enabled = false`. Unlike telemetry (§11.2), the report intentionally contains user-facing field values (titles, URLs) and is written into the working directory, not the operator state directory.
 
 ### 11.2 Per-invocation telemetry
 
