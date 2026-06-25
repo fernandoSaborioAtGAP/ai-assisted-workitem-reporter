@@ -15,7 +15,8 @@ iteration_path = 'WebMAP - Elekta - MosaiQ'
 # `relation` accepts a friendly alias (parent, child, related, predecessor, successor,
 # duplicate, duplicate-of, tests, tested-by, affects, affected-by) or a raw ADO link
 # reference name (e.g. "System.LinkTypes.Related"). Default relation is "related".
-relations      = [{ id = 792547, relation = "parent" }]
+# relations      = [{ id = 792547, relation = "parent" }, {id = 784631, relation = "affects"}]
+relations      = [{id = 784631, relation = "affects"}]
 
 [title]
 prepend             = "[Elekta-Mosaiq]"
