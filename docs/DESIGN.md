@@ -594,6 +594,8 @@ A sidecar background indexer (continuously syncing all PBIs in scope) is a heavi
 
 Personal Access Token (PAT) with `Work Items (read & write)` scope. Sent as HTTP Basic auth: empty username, PAT as password, base64-encoded. PAT is read from the environment variable named in `[azure_devops].pat_env_var` (default `ADO_PAT`). Never read from a file, never logged.
 
+Step-by-step instructions for creating the token in the Azure DevOps UI are in the README, "Configuring the Azure DevOps PAT" section.
+
 ### 10.2 API version
 
 `7.1` on every endpoint.

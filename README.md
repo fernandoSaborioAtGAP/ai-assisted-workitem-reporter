@@ -28,6 +28,19 @@ uv run pbi-report --check
 
 This confirms the config parses, the PAT authenticates, the configured area and iteration paths exist in ADO, and the embedding model is available.
 
+### Configuring the Azure DevOps PAT
+
+The agent authenticates to Azure DevOps with a Personal Access Token (PAT). To create one:
+
+1. In Azure DevOps, open **User Settings** (top-right avatar) → **Personal Access Tokens** → **New Token**.
+2. Select the **Organization** that matches the `org_url` in your `pbi-agent.toml`.
+3. Under **Scopes**, choose **Work Items → Read & Write** — that is the only scope required (see `docs/DESIGN.md` §10.1 for the authoritative statement).
+4. Set an **Expiration** per your local policy. When the token expires, regenerate it and update the env var.
+5. **Create**, copy the token, and set it as the `ADO_PAT` environment variable (or the matching value in `.env`).
+6. Run `uv run pbi-report --check` to confirm it authenticates.
+
+The PAT is never stored in config — only in the environment variable named by `[azure_devops].pat_env_var` (default `ADO_PAT`).
+
 ## Usage
 
 **CLI**:
