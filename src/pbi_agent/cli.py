@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dotenv import find_dotenv, load_dotenv
+
 import pbi_agent
 import pbi_agent.core as core
 from pbi_agent.ado.client import AdoClient
@@ -788,6 +790,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    load_dotenv(find_dotenv(usecwd=True))  # dev convenience; no-op if no .env found
     parser = _build_parser()
     args = parser.parse_args()
     _setup_logging(debug=args.debug)
