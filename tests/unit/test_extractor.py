@@ -1,9 +1,11 @@
 """Unit tests for extractor._parse_response and its JSON-extraction fallback."""
 
 import json
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pbi_agent import extractor
 from pbi_agent.errors import IncompleteExtractionError, LLMError
 from pbi_agent.extractor import _data_from_tool_response, _parse_response, _tags_note
 
@@ -151,3 +153,77 @@ def test_tags_note_infer_false_requires_explicit():
 def test_tags_note_infer_true_allows_inference():
     note = _tags_note(infer=True)
     assert "clearly implied" in note
+
+
+# ── extract() streaming + configurable budget ────────────────────────────────
+
+
+class _Usage:
+    def __init__(self, tokens_in: int, tokens_out: int) -> None:
+        self.input_tokens = tokens_in
+        self.output_tokens = tokens_out
+
+
+class _StreamCtx:
+    """Stand-in for the client.messages.stream() context manager."""
+
+    def __init__(self, response: object) -> None:
+        self._response = response
+
+    def __enter__(self) -> "_StreamCtx":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def get_final_message(self) -> object:
+        return self._response
+
+
+def _fake_client(response: object, captured: dict[str, object]) -> MagicMock:
+    def _stream(**kwargs: object) -> _StreamCtx:
+        captured.update(kwargs)
+        return _StreamCtx(response)
+
+    client = MagicMock()
+    client.messages.stream.side_effect = _stream
+    return client
+
+
+def test_extract_streams_and_threads_max_tokens():
+    response = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
+    response.usage = _Usage(100, 50)  # type: ignore[attr-defined]
+    captured: dict[str, object] = {}
+
+    with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
+        draft, tok_in, tok_out = extractor.extract(
+            ["# file: report.md\nSomething is broken."],
+            llm_model="claude-sonnet-4-6",
+            api_key="sk-test",
+            area_path="Proj\\Area",
+            iteration_path="Proj",
+            max_tokens=32000,
+        )
+
+    assert draft.title == _VALID_PAYLOAD["title"]
+    assert (tok_in, tok_out) == (100, 50)
+    # Reply is streamed (not messages.create) with the configured budget.
+    assert captured["max_tokens"] == 32000
+    assert captured["tool_choice"] == {"type": "tool", "name": "extract_pbi"}
+
+
+def test_extract_default_max_tokens():
+    response = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
+    response.usage = _Usage(1, 1)  # type: ignore[attr-defined]
+    captured: dict[str, object] = {}
+
+    with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
+        extractor.extract(
+            ["# file: report.md\nSomething is broken."],
+            llm_model="claude-sonnet-4-6",
+            api_key="sk-test",
+            area_path="Proj\\Area",
+            iteration_path="Proj",
+        )
+
+    assert captured["max_tokens"] == extractor._MAX_TOKENS == 16384

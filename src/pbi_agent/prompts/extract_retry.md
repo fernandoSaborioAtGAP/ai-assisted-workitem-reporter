@@ -2,8 +2,8 @@
 Call site: pbi_agent.extractor.extract_with_feedback()
 Expected output: tool_use call to extract_pbi (JSON enforced by API)
 Placeholders replaced before sending: {area_path}, {iteration_path}, {subtype_note}, {tags_note}, {findings}, {input}
-version: 1.0.4
-last_modified: 2026-06-09
+version: 1.0.5
+last_modified: 2026-07-03
 -->
 
 You are re-extracting structured fields for an Azure DevOps Product Backlog Item (PBI).
@@ -35,8 +35,10 @@ The following problems were found and MUST be fixed in your output:
 
 **description**
 - HTML format (use `<p>`, `<ul>`, `<li>`, `<code>`, `<pre>`, `<strong>`, `<em>`, `<h3>` as needed; no `<html>` or `<body>` wrapper).
-- **Preserve all information from the input.** Convert the input to HTML faithfully and completely — do NOT summarize, omit, or paraphrase any section. Every heading, bullet, code block, error message, version number, step, or note in the input must appear in the output.
-- The description must cover at minimum: what is broken/needed, where it occurs, and expected vs. actual behavior — but these are the *minimum*, not the complete scope. All other sections (steps to reproduce, environment details, additional context, etc.) must also be included.
+- The input may contain several files, each introduced by a `# file: <path>` header.
+- **Primary narrative** — the main report or issue write-up (e.g. `report.md`, the issue description): **preserve it faithfully and completely.** Convert it to HTML — do NOT summarize, omit, or paraphrase its headings, bullets, steps, error messages, version numbers, or notes.
+- **Supporting evidence** — grep/search output, diffs, logs, and code files (typically files under an `evidence/` path, or large data dumps): do **NOT** reproduce these in full. Briefly state what each shows and include only the most relevant short excerpts inside `<pre><code>` blocks. Keep the description a readable ticket, not a paste of the whole corpus.
+- The description must cover at minimum: what is broken/needed, where it occurs, and expected vs. actual behavior — but these are the *minimum*, not the complete scope. All other sections of the primary narrative (steps to reproduce, environment details, additional context, etc.) must also be included.
 - Minimum 50 characters.
 
 **acceptance_criteria**

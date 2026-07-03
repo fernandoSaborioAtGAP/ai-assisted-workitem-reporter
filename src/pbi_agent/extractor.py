@@ -16,10 +16,12 @@ from pbi_agent.models import Draft, Relation
 from pbi_agent.prompts import load_prompt
 
 _REQUIRED_KEYS = {"title", "description", "acceptance_criteria", "tags"}
-# Output-token budget for the extractor. A full PBI (HTML description +
-# acceptance criteria + tags) can be large; too low a cap truncates the reply
-# and yields a partially-parsed tool input (missing fields). See DESIGN §3.4.
-_MAX_TOKENS = 8192
+# Default output-token budget for the extractor, overridable via
+# LlmConfig.extractor_max_tokens. A full PBI (HTML description + embedded
+# evidence excerpts + acceptance criteria + tags) can be large; too low a cap
+# truncates the reply and yields a partially-parsed tool input (missing fields).
+# The reply is streamed so a large cap won't hit SDK HTTP timeouts. See DESIGN §3.4.
+_MAX_TOKENS = 16384
 # Strip leading/trailing ```json ... ``` fences the model sometimes emits.
 _FENCE_RE = re.compile(r"^```[a-z]*\n?(.*?)\n?```$", re.DOTALL)
 
@@ -191,6 +193,7 @@ def extract(
     relations: list[Relation] | None = None,
     require_subtype_tag: bool = False,
     infer_tags: bool = False,
+    max_tokens: int = _MAX_TOKENS,
 ) -> tuple[Draft, int, int]:
     """Extract PBI fields from freeform text using the Anthropic API.
 
@@ -209,13 +212,14 @@ def extract(
 
     client = anthropic.Anthropic(api_key=api_key)
     try:
-        response = client.messages.create(
+        with client.messages.stream(
             model=llm_model,
-            max_tokens=_MAX_TOKENS,
+            max_tokens=max_tokens,
             tools=[_PBI_TOOL],
             tool_choice={"type": "tool", "name": "extract_pbi"},
             messages=[{"role": "user", "content": prompt}],
-        )
+        ) as stream:
+            response = stream.get_final_message()
     except anthropic.APIError as exc:
         raise LLMError(_extract_llm_message(exc)) from exc
 
@@ -240,6 +244,7 @@ def extract_with_feedback(
     relations: list[Relation] | None = None,
     require_subtype_tag: bool = False,
     infer_tags: bool = False,
+    max_tokens: int = _MAX_TOKENS,
 ) -> tuple[Draft, int, int]:
     """Re-extract PBI fields with linter/validator findings injected as feedback.
 
@@ -258,13 +263,14 @@ def extract_with_feedback(
 
     client = anthropic.Anthropic(api_key=api_key)
     try:
-        response = client.messages.create(
+        with client.messages.stream(
             model=llm_model,
-            max_tokens=_MAX_TOKENS,
+            max_tokens=max_tokens,
             tools=[_PBI_TOOL],
             tool_choice={"type": "tool", "name": "extract_pbi"},
             messages=[{"role": "user", "content": prompt}],
-        )
+        ) as stream:
+            response = stream.get_final_message()
     except anthropic.APIError as exc:
         raise LLMError(_extract_llm_message(exc, context="retry")) from exc
 

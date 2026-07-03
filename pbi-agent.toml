@@ -39,6 +39,7 @@ extractor_model           = "claude-sonnet-4-6"   # field extraction from freefo
 description_quality_model = "claude-sonnet-4-6"   # structured judgment on description completeness
 novelty_judge_model       = "claude-sonnet-4-6"   # structured judgment on whether new info exists
 api_key_env_var           = "ANTHROPIC_API_KEY"
+extractor_max_tokens      = 16384                 # extractor output-token cap; raise for large PBIs with embedded evidence (reply is streamed)
 
 [retry]
 extraction_max_attempts = 2               # 1 initial + 1 re-extraction with feedback

@@ -163,6 +163,7 @@ def draft(
                     relations=list(config.defaults.relations),
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
+                    max_tokens=config.llm.extractor_max_tokens,
                 )
             else:
                 if last_extraction_error is not None:
@@ -179,6 +180,7 @@ def draft(
                     relations=list(config.defaults.relations),
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
+                    max_tokens=config.llm.extractor_max_tokens,
                 )
             # Extraction succeeded — clear any prior incomplete-extraction state so
             # a subsequent lint/validator retry uses the right feedback.

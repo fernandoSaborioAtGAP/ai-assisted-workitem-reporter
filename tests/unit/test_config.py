@@ -74,3 +74,19 @@ def test_report_overrides(tmp_path: Path) -> None:
     cfg = load_config(cfg_file)
     assert cfg.report.enabled is False
     assert cfg.report.dir == "out/reports"
+
+
+def test_extractor_max_tokens_defaults(tmp_path: Path) -> None:
+    """LlmConfig.extractor_max_tokens defaults to 16384 when [llm] is absent."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML, encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.llm.extractor_max_tokens == 16384
+
+
+def test_extractor_max_tokens_override(tmp_path: Path) -> None:
+    """[llm] extractor_max_tokens is honoured when set."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML + "\n[llm]\nextractor_max_tokens = 32000\n", encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.llm.extractor_max_tokens == 32000

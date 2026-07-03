@@ -187,6 +187,12 @@ class LlmConfig(BaseModel):
     description_quality_model: str = "claude-sonnet-4-6"
     novelty_judge_model: str = "claude-sonnet-4-6"
     api_key_env_var: str = "ANTHROPIC_API_KEY"
+    # Output-token cap for the extractor. A full PBI (HTML description + embedded
+    # evidence excerpts + acceptance criteria) can be large; too low a cap
+    # truncates the reply and yields a partially-parsed tool input (missing
+    # fields). Extraction streams the reply so a large cap won't hit HTTP
+    # timeouts. See DESIGN §3.4.
+    extractor_max_tokens: int = 16384
 
 
 class RetryConfig(BaseModel):

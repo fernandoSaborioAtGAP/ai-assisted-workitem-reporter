@@ -61,11 +61,15 @@ def _classify_file(path: Path) -> str:
         return "binary"
 
 
-def _format_as_code_block(path: Path) -> str:
-    """Read a code/log file and wrap it in a fenced code block with a language hint."""
+def _format_as_code_block(path: Path, display_name: str | None = None) -> str:
+    """Read a code/log file and wrap it in a fenced code block with a language hint.
+
+    ``display_name`` labels the block (defaults to the file name); pass a relative
+    path so the model can tell where the file sits (e.g. under ``evidence/``).
+    """
     lang = _LANG_HINTS.get(path.suffix.lower(), "")
     content = path.read_text(encoding="utf-8", errors="replace")
-    return f"```{lang}\n# file: {path.name}\n{content}\n```"
+    return f"```{lang}\n# file: {display_name or path.name}\n{content}\n```"
 
 
 def parse_input(path: Path) -> ParsedInput:
@@ -78,13 +82,17 @@ def parse_input(path: Path) -> ParsedInput:
         for child in sorted(path.rglob("*")):
             if not child.is_file():
                 continue
+            rel = child.relative_to(path).as_posix()
             kind = _classify_file(child)
             if kind == "text":
                 text = child.read_text(encoding="utf-8", errors="replace")
                 if text.strip():
-                    text_parts.append(text)
+                    # Label each part with its relative path so the extractor can
+                    # tell the primary narrative (e.g. report.md) from supporting
+                    # evidence (e.g. files under evidence/).
+                    text_parts.append(f"# file: {rel}\n{text}")
             elif kind == "code":
-                text_parts.append(_format_as_code_block(child))
+                text_parts.append(_format_as_code_block(child, display_name=rel))
             elif kind in ("image", "binary"):
                 attach_paths.append(child)
         return ParsedInput(text_content=text_parts, attachment_paths=attach_paths)
