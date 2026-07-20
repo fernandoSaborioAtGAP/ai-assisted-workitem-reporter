@@ -36,6 +36,7 @@ from pbi_agent.models import (
     WeakMatch,
 )
 from pbi_agent.novelty_judge import judge_novelty
+from pbi_agent.relations import coerce_relations
 from pbi_agent.telemetry import TelemetryRecorder
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,15 @@ def draft(
     api_key = os.environ[config.llm.api_key_env_var]
     max_attempts = config.retry.extraction_max_attempts
 
+    # ── Resolve effective relations (per-invocation override) ────────────────
+    # A caller (CLI --relations flag, MCP `overrides` arg) may replace the
+    # configured relations for this run. `is not None` — not truthiness — so an
+    # explicit empty list clears all links rather than falling back to config.
+    if overrides is not None and overrides.get("relations") is not None:
+        effective_relations = coerce_relations(overrides["relations"])
+    else:
+        effective_relations = list(config.defaults.relations)
+
     # ── Upload attachments (once, before the retry loop) ─────────────────────
     # image_attachments: (filename, url) pairs for images that uploaded OK.
     # all_attachment_urls: every successfully uploaded URL (images + binary).
@@ -160,7 +170,7 @@ def draft(
                     api_key=api_key,
                     area_path=config.defaults.area_path,
                     iteration_path=config.defaults.iteration_path,
-                    relations=list(config.defaults.relations),
+                    relations=effective_relations,
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
                     max_tokens=config.llm.extractor_max_tokens,
@@ -177,7 +187,7 @@ def draft(
                     api_key=api_key,
                     area_path=config.defaults.area_path,
                     iteration_path=config.defaults.iteration_path,
-                    relations=list(config.defaults.relations),
+                    relations=effective_relations,
                     require_subtype_tag=config.title.require_subtype_tag,
                     infer_tags=config.extraction.infer_tags,
                     max_tokens=config.llm.extractor_max_tokens,

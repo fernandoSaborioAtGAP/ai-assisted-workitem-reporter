@@ -78,6 +78,11 @@ async def pbi_draft(
     from the user, and call pbi_draft again with the accumulated text.
     When status is 'ready', show the draft to the user for confirmation
     before calling pbi_submit.
+
+    `overrides` replaces configured defaults for this call only. Currently the
+    `relations` key is honored — it takes a list of {id, relation} entries, e.g.
+    ``overrides={"relations": [{"id": 760879, "relation": "parent"}]}`` — and
+    fully replaces [defaults].relations (an empty list clears all links).
     """
     config, recorder = _ctx()
     attachment_paths = [Path(a) for a in attachments] if attachments else None

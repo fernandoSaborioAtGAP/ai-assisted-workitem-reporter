@@ -201,9 +201,14 @@ CLI flag / MCP tool argument
     > prompt the user (strict mode)
 ```
 
-> **Not yet implemented.** Per-invocation overrides are the intended design but are not wired up in the current build: the CLI exposes no field-override flags (no `--area-path` / `--parent` / `--relation`), and the MCP `pbi_draft` `overrides` argument is accepted but ignored by `core.draft()`. Today the effective value is the config-file value (or, in strict mode, a prompt). Tracked in `BACKLOG.md`. The example below shows the intended future behavior.
+> **Partially implemented.** Relations are overridable per invocation; other fields are not yet. The CLI exposes `--relations`, and the MCP `pbi_draft` `overrides` argument is now honored by `core.draft()` for its `relations` key. Still pending: field-override flags for area path / iteration / parent (`--area-path`, `--parent`) and their `overrides` keys — for those fields the effective value remains the config-file value (or, in strict mode, a prompt). Tracked in `BACKLOG.md`.
 
-Example (intended): `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` would override the configured area path and parent for that invocation only.
+Relations override (implemented):
+
+- CLI: `pbi-report ./issue.md --relations 'parent:760879,affects:772322'` — comma-separated `<relation>:<id>` pairs (a bare `<id>` defaults to `related`). The flag *replaces* `[defaults].relations` for that run; `--relations ''` creates the PBI with no links.
+- MCP: `pbi_draft(input, overrides={"relations": [{"id": 760879, "relation": "parent"}]})`.
+
+Example (intended, not yet built): `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` would override the configured area path and parent for that invocation only.
 
 ---
 

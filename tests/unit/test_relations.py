@@ -1,10 +1,16 @@
-"""Unit tests for relation-type alias resolution."""
+"""Unit tests for relation-type alias resolution and CLI/override parsing."""
 
 from __future__ import annotations
 
 import pytest
 
-from pbi_agent.relations import RELATION_TYPE_ALIASES, resolve_relation_type
+from pbi_agent.models import Relation
+from pbi_agent.relations import (
+    RELATION_TYPE_ALIASES,
+    coerce_relations,
+    parse_relations_spec,
+    resolve_relation_type,
+)
 
 
 @pytest.mark.parametrize(
@@ -36,3 +42,64 @@ def test_unknown_value_passes_through_unchanged() -> None:
 def test_every_alias_maps_to_a_reference_name() -> None:
     for alias, ref in RELATION_TYPE_ALIASES.items():
         assert resolve_relation_type(alias) == ref
+
+
+# ── parse_relations_spec ──────────────────────────────────────────────────────
+
+
+def test_parse_relations_spec_multiple_pairs() -> None:
+    result = parse_relations_spec("parent:760879,affects:772322")
+    assert result == [
+        Relation(id=760879, relation="parent"),
+        Relation(id=772322, relation="affects"),
+    ]
+
+
+def test_parse_relations_spec_bare_id_defaults_to_related() -> None:
+    assert parse_relations_spec("101") == [Relation(id=101, relation="related")]
+
+
+def test_parse_relations_spec_tolerates_whitespace() -> None:
+    result = parse_relations_spec("  parent : 760879 , affects:772322  ")
+    assert result == [
+        Relation(id=760879, relation="parent"),
+        Relation(id=772322, relation="affects"),
+    ]
+
+
+def test_parse_relations_spec_accepts_raw_reference_name() -> None:
+    # Raw ADO reference names contain no colon, so rsplit(":", 1) keeps them intact.
+    result = parse_relations_spec("System.LinkTypes.Hierarchy-Reverse:760879")
+    assert result == [Relation(id=760879, relation="System.LinkTypes.Hierarchy-Reverse")]
+
+
+@pytest.mark.parametrize("spec", ["", "   ", ",", " , "])
+def test_parse_relations_spec_empty_yields_no_links(spec: str) -> None:
+    assert parse_relations_spec(spec) == []
+
+
+@pytest.mark.parametrize("spec", ["parent:abc", "123x", "affects:"])
+def test_parse_relations_spec_rejects_non_integer_id(spec: str) -> None:
+    with pytest.raises(ValueError, match="id must be an integer"):
+        parse_relations_spec(spec)
+
+
+# ── coerce_relations ──────────────────────────────────────────────────────────
+
+
+def test_coerce_relations_from_dicts() -> None:
+    result = coerce_relations([{"id": 760879, "relation": "parent"}, {"id": 101}])
+    assert result == [
+        Relation(id=760879, relation="parent"),
+        Relation(id=101, relation="related"),  # relation defaults per the model
+    ]
+
+
+def test_coerce_relations_passes_through_relation_instances() -> None:
+    rel = Relation(id=5, relation="affects")
+    assert coerce_relations([rel]) == [rel]
+
+
+def test_coerce_relations_empty_and_non_list() -> None:
+    assert coerce_relations([]) == []
+    assert coerce_relations(None) == []

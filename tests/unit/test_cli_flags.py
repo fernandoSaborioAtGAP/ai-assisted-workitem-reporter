@@ -9,12 +9,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.cli import _cmd_batch, _cmd_report, _cmd_search, _process_one
+from pbi_agent.cli import (
+    _build_parser,
+    _cmd_batch,
+    _cmd_report,
+    _cmd_search,
+    _overrides_from_args,
+    _process_one,
+)
 from pbi_agent.errors import PbiAgentError
 from pbi_agent.models import (
     Draft,
     DraftResponse,
     MissingField,
+    Relation,
     SearchCandidate,
     SearchResponse,
     SubmitResponseAppended,
@@ -77,6 +85,7 @@ def _make_args(config_file: Path, input_path: Path, **kwargs: object) -> argpars
         "dry_run": False,
         "json_output": False,
         "batch": False,
+        "relations": None,
         # Off by default in tests so command runs don't write results/ into the cwd.
         "no_report": True,
     }
@@ -449,6 +458,73 @@ def test_process_one_pbi_agent_error_fails(
 
     assert result["outcome"] == "failed"
     assert "LLM timeout" in (result["error"] or "")
+
+
+# ── --relations flag ──────────────────────────────────────────────────────────
+
+
+def test_relations_flag_parses_to_relation_list() -> None:
+    args = _build_parser().parse_args(["--relations", "parent:1,affects:2", "issue.md"])
+    assert args.relations == [
+        Relation(id=1, relation="parent"),
+        Relation(id=2, relation="affects"),
+    ]
+
+
+def test_relations_flag_empty_string_clears_links() -> None:
+    args = _build_parser().parse_args(["--relations", "", "issue.md"])
+    assert args.relations == []
+
+
+def test_relations_flag_omitted_is_none() -> None:
+    args = _build_parser().parse_args(["issue.md"])
+    assert args.relations is None
+
+
+def test_relations_flag_invalid_id_exits_with_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        _build_parser().parse_args(["--relations", "parent:abc", "issue.md"])
+    assert exc_info.value.code == 2
+    assert "id must be an integer" in capsys.readouterr().err
+
+
+def test_overrides_from_args_maps_relations() -> None:
+    rels = [Relation(id=1, relation="parent")]
+    assert _overrides_from_args(argparse.Namespace(relations=rels)) == {"relations": rels}
+    assert _overrides_from_args(argparse.Namespace(relations=[])) == {"relations": []}
+    assert _overrides_from_args(argparse.Namespace(relations=None)) is None
+
+
+def test_process_one_forwards_overrides_to_draft(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description")
+
+    overrides = {"relations": [Relation(id=760879, relation="parent")]}
+    cfg = MagicMock()
+    recorder = MagicMock()
+
+    with (
+        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("pbi_agent.cli.core.draft", return_value=ready_response) as mock_draft,
+        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+    ):
+        _process_one(
+            input_file,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+            overrides=overrides,
+        )
+
+    assert mock_draft.call_args.kwargs["overrides"] == overrides
 
 
 # ── _cmd_report: --dry-run + --json ──────────────────────────────────────────

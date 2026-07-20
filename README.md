@@ -50,7 +50,10 @@ uv run pbi-report ./issue.md                # one markdown file → one PBI
 uv run pbi-report ./issue-folder/           # one folder → one PBI
 uv run pbi-report --batch ./issues/         # folder of folders → many PBIs
 uv run pbi-report --dry-run ./issue.md      # preview without submitting
+uv run pbi-report --relations "parent:760879,affects:772322" ./issue.md  # override links for this run
 ```
+
+`--relations` takes comma-separated `<relation>:<id>` pairs (a bare `<id>` defaults to `related`) and replaces the configured `[defaults].relations` for that invocation; pass `--relations ""` to create the PBI with no links.
 
 **MCP server** (for Claude Desktop, Claude Code, or Claude.ai):
 

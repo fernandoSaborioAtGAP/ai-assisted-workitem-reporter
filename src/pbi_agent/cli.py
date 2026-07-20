@@ -33,7 +33,8 @@ from pbi_agent.ado.workitems import (
 from pbi_agent.config import load_config
 from pbi_agent.errors import AdoAuthError, AdoNotFoundError, ConfigError, PbiAgentError
 from pbi_agent.input_parser import parse_input
-from pbi_agent.models import AgentConfig, Draft
+from pbi_agent.models import AgentConfig, Draft, Relation
+from pbi_agent.relations import parse_relations_spec
 from pbi_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 
 
@@ -72,6 +73,18 @@ def _setup_logging(debug: bool = False) -> None:
         ):
             logging.getLogger(noisy).setLevel(logging.ERROR)
         os.environ.setdefault("TQDM_DISABLE", "1")
+
+
+def _relations_arg(value: str) -> list[Relation]:
+    """argparse ``type`` adapter for ``--relations``.
+
+    Delegates parsing to pbi_agent.relations.parse_relations_spec and re-raises
+    its ValueError as an ArgumentTypeError so argparse reports a clean message.
+    """
+    try:
+        return parse_relations_spec(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -129,6 +142,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Search for existing related PBIs without creating one. "
             "INPUT may be a file, directory, or inline text query."
+        ),
+    )
+    parser.add_argument(
+        "--relations",
+        metavar="SPEC",
+        type=_relations_arg,
+        default=None,
+        help=(
+            "Override the configured work-item links for this run. Comma-separated "
+            "<relation>:<id> pairs, e.g. --relations 'parent:760879,affects:772322' "
+            "(a bare <id> defaults to 'related'). Replaces [defaults].relations "
+            "entirely; pass an empty string to create the PBI with no links."
         ),
     )
     parser.add_argument(
@@ -460,6 +485,7 @@ def _process_one(
     non_interactive: bool,
     dry_run: bool,
     show_preview: bool = True,
+    overrides: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     """Process one input path through draft + optional submit.
 
@@ -506,6 +532,7 @@ def _process_one(
                 attachment_paths=pending_attachments if first_pass else None,
                 config=cfg,
                 recorder=recorder,
+                overrides=overrides,
             )
         except PbiAgentError as exc:
             return {**_fail, "error": str(exc)}
@@ -585,6 +612,19 @@ def _process_one(
     }
 
 
+def _overrides_from_args(args: argparse.Namespace) -> dict[str, object] | None:
+    """Build the per-invocation overrides dict from parsed CLI args.
+
+    Returns None when no override flag was given (so draft() falls back to the
+    configured defaults). An explicit ``--relations ""`` yields
+    ``{"relations": []}``, which clears all links for the run.
+    """
+    rels = getattr(args, "relations", None)
+    if rels is not None:
+        return {"relations": rels}
+    return None
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     """Single-item report. Return exit code."""
     try:
@@ -606,6 +646,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         non_interactive=args.non_interactive,
         dry_run=args.dry_run,
         show_preview=not args.json_output,
+        overrides=_overrides_from_args(args),
     )
 
     report_path = _write_report_file(
@@ -669,6 +710,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         print(f"pbi-report: no subdirectories found in {batch_dir}", file=sys.stderr)
         return 1
 
+    overrides = _overrides_from_args(args)
     results: list[dict[str, Any]] = []
     for subdir in subdirs:
         invocation_id = str(uuid.uuid4())
@@ -682,6 +724,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             non_interactive=True,
             dry_run=args.dry_run,
             show_preview=False,
+            overrides=overrides,
         )
         results.append(item)
 
