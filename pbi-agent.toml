@@ -8,15 +8,15 @@ pat_env_var    = "ADO_PAT"
 
 [defaults]
 # Paths with backslashes use single-quoted (literal) TOML strings so backslashes don't need escaping.
-area_path      = 'WebMAP - Elekta - MosaiQ\WebMap - Elekta - Code Conversion'
-iteration_path = 'WebMAP - Elekta - MosaiQ'
+area_path      = 'WebMAP - Elekta - MosaiQ\Agent-RuntimeErrors'
+iteration_path = 'WebMAP - Elekta - MosaiQ\Agent_RuntimeTeam\Sprint06'
 
 # Work items to link the new PBI to. Each entry is { id, relation }.
 # `relation` accepts a friendly alias (parent, child, related, predecessor, successor,
 # duplicate, duplicate-of, tests, tested-by, affects, affected-by) or a raw ADO link
 # reference name (e.g. "System.LinkTypes.Related"). Default relation is "related".
 # relations      = [{ id = 792547, relation = "parent" }, {id = 784631, relation = "affects"}]
-relations      = [{id = 772322, relation = "affects"}]
+relations      = [{ id = 760879, relation = "parent" }, {id = 772336, relation = "affects"}]
 
 [title]
 prepend             = "[Elekta-Mosaiq]"
