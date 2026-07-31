@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pbi_agent.errors import LLMError
 from pbi_agent.models import (
     AgentConfig,
@@ -19,13 +21,16 @@ from pbi_agent.models import (
     TitleConfig,
 )
 from pbi_agent.telemetry import TelemetryRecorder
-from pbi_agent.validator import validate
+from pbi_agent.validator import _has_plain_terms_opening, validate
 
-_LONG_DESC = (
+_DESC_NO_OPENER = (
     "<p>The login page crashes when the user submits an empty password field. "
     "Expected: a validation error message is shown. "
     "Actual: an HTTP 500 error page is displayed to the user.</p>"
 )
+
+# Conforming description: opens with the plain-terms section required by DESIGN §7.2.
+_LONG_DESC = "<h3>In plain terms</h3>" + _DESC_NO_OPENER
 
 
 def _make_config(
@@ -237,6 +242,60 @@ def test_validate_description_quality_llm_error_degrades_gracefully(
     assert result.ok
     assert any(w.field == "description" for w in result.warnings)
     assert not result.errors
+
+
+# ── plain-terms opener (DESIGN §7.2) ──────────────────────────────────────────
+
+
+@patch("pbi_agent.validator._check_description_quality")
+def test_plain_terms_missing_is_warning_not_error(mock_dq: MagicMock, tmp_path: Path) -> None:
+    """A missing plain-terms opener must never block submission or spend a retry."""
+    mock_dq.return_value = _ok_quality()
+    result = validate(
+        _make_draft(description=_DESC_NO_OPENER),
+        config=_make_config(),
+        api_key="test-key",
+        recorder=_make_recorder(tmp_path),
+    )
+    assert result.ok
+    assert not result.errors
+    assert any(w.field == "description" and "plain" in w.message.lower() for w in result.warnings)
+
+
+@patch("pbi_agent.validator._check_description_quality")
+def test_plain_terms_present_produces_no_warning(mock_dq: MagicMock, tmp_path: Path) -> None:
+    mock_dq.return_value = _ok_quality()
+    result = validate(
+        _make_draft(),
+        config=_make_config(),
+        api_key="test-key",
+        recorder=_make_recorder(tmp_path),
+    )
+    assert result.ok
+    assert not [w for w in result.warnings if w.field == "description"]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "<h3>In plain terms</h3><p>The date box shows the wrong day.</p>",
+        "<h2>In plain terms</h2><p>The date box shows the wrong day.</p>",
+        "<h3>0. In plain terms</h3><p>The date box shows the wrong day.</p>",
+        "<p><strong>In Plain Terms:</strong></p><p>The date box shows the wrong day.</p>",
+        "\n\n  <H3>IN PLAIN TERMS</H3><p>The date box shows the wrong day.</p>",
+        '<h3 id="plain">In plain terms</h3><p>The date box shows the wrong day.</p>',
+        "<p><em>In plain language</em></p><p>The date box shows the wrong day.</p>",
+    ],
+)
+def test_plain_terms_heading_variants_accepted(description: str) -> None:
+    assert _has_plain_terms_opening(description)
+
+
+def test_plain_terms_late_mention_still_warns() -> None:
+    """The 400-char window is intentional: a mention far down is not an opener."""
+    description = "<p>" + ("Filler sentence about the crash. " * 30) + "in plain terms</p>"
+    assert len(description) > 400
+    assert not _has_plain_terms_opening(description)
 
 
 # ── acceptance_criteria rules ─────────────────────────────────────────────────

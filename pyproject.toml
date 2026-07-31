@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pbi-agent"
-version = "0.1.69"
+version = "0.1.70"
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=1.0",

@@ -8,6 +8,7 @@ import pytest
 from pbi_agent import extractor
 from pbi_agent.errors import IncompleteExtractionError, LLMError
 from pbi_agent.extractor import _data_from_tool_response, _parse_response, _tags_note
+from pbi_agent.prompts import load_prompt
 
 
 class _Block:
@@ -153,6 +154,30 @@ def test_tags_note_infer_false_requires_explicit():
 def test_tags_note_infer_true_allows_inference():
     note = _tags_note(infer=True)
     assert "clearly implied" in note
+
+
+# ── prompt contract ──────────────────────────────────────────────────────────
+
+
+def _description_block(prompt: str) -> str:
+    """Slice out the **description** field-rule block of an extractor prompt."""
+    start = prompt.index("**description**")
+    return prompt[start : prompt.index("**acceptance_criteria**", start)]
+
+
+def test_extract_prompts_require_plain_terms_opening():
+    """Both extractor prompts must ask for the plain-terms opener (DESIGN §7.2)."""
+    for name in ("extract", "extract_retry"):
+        block = _description_block(load_prompt(name))
+        assert "<h3>In plain terms</h3>" in block, name
+        assert "layman terms" in block, name
+
+
+def test_extract_prompts_share_identical_description_rules():
+    """extract.md and extract_retry.md must not drift apart on description rules."""
+    assert _description_block(load_prompt("extract")) == _description_block(
+        load_prompt("extract_retry")
+    )
 
 
 # ── extract() streaming + configurable budget ────────────────────────────────

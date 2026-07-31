@@ -269,7 +269,7 @@ For **batch mode** (`--batch`), every immediate subdirectory is treated as its o
 | `title` | ✓ | LLM-extracted | After applying `[title].prepend`, must follow `[Prepend][SubType] short description` when `require_subtype_tag = true` |
 | `area_path` | ✓ | Config default, overridable per invocation | Must resolve to a valid area in the project |
 | `iteration_path` | ✓ | Config default, overridable per invocation | Must resolve to a valid iteration in the project |
-| `description` | ✓ | LLM-extracted from input + embedded attachments | Rich text/HTML; images referenced by attachment URL |
+| `description` | ✓ | LLM-extracted from input + embedded attachments | Rich text/HTML; images referenced by attachment URL. Opens with a short plain-language section — one `<h3>In plain terms</h3>` heading plus a single 2–4 sentence `<p>`, no code identifiers and no `file:line` — which introduces, and never replaces, the faithful conversion of the input narrative that follows |
 | `acceptance_criteria` | ✓ | LLM-extracted | Bullet list, minimum 1 item, each ≥ 5 words |
 | `tags` | ✗ | LLM-suggested from input content | Semicolon-separated in ADO; alphanumeric + spaces, ≤ 40 chars each |
 | `relations` | ✗ | Config default or per-invocation override | List of `{ id, relation }` links to other work items; `relation` is a friendly alias (§4.2) or raw ADO link reference name, defaulting to `related`. Not pre-validated |
@@ -325,12 +325,16 @@ Each field has a check; failures produce structured errors the caller surfaces t
 | Field | Check | Prompt on failure |
 |---|---|---|
 | `title` | After prepend applied: 10–255 chars total; if `require_subtype_tag = true`, contains a second `[Tag]` after the prepend; remaining text after tags is non-empty | "Short title needed. If you want a sub-type tag like `[Zero Stubs]`, include it." |
-| `description` | Non-empty; ≥ 50 chars; LLM-judged for whether it covers *what is broken*, *where*, and *expected vs. actual* | "The description doesn't cover [missing aspect]. Can you describe [specific question]?" |
+| `description` | Non-empty; ≥ 50 chars; opens with a plain-language "In plain terms" section (deterministic, **warning only**); LLM-judged for whether it covers *what is broken*, *where*, and *expected vs. actual* | "The description doesn't cover [missing aspect]. Can you describe [specific question]?" |
 | `acceptance_criteria` | ≥ 1 bullet; each ≥ 5 words | "What needs to be true for this to be considered done? List one or more criteria." |
 | `area_path` | Resolves via ADO API to a valid area in the project | "Area path `X` doesn't exist. Closest matches: `Y`, `Z`." |
 | `iteration_path` | Resolves via ADO API to a valid iteration in the project | Same pattern. |
 | `relations` | Not pre-validated; ADO rejects invalid link targets/types at create time | — |
 | `tags` | Optional; if provided, each is alphanumeric + spaces, ≤ 40 chars | "Tag `X` is too long or has invalid characters." |
+
+**Plain-terms opener (non-blocking).** The extractor prompts require every description to open with a short plain-language `In plain terms` section: one `<h3>` heading plus a single 2–4 sentence paragraph saying what goes wrong from the user's point of view and what is causing it underneath, with no code identifiers and no `file:line`. When the input already carries such a section — reports written by the sibling `analyze-issue` skill open with `## 0. In plain terms` — the extractor carries that one over rather than emitting a second.
+
+The validator checks only that the section is *present*, deterministically and with no LLM call: the phrase is matched against the first 400 characters of the tag-stripped description, so any reasonable heading variant satisfies it (`<h2>`/`<h3>`/`<strong>`, a wrapping `<p>`, a `0.` prefix, a trailing colon, any casing, leading whitespace). A miss produces a `warnings` entry, never an `errors` entry: it does not block submission and does not consume the shared re-extraction budget (§7.1) — losing a fully-evidenced PBI over a missing intro paragraph would be a bad trade. It lives in the validator rather than the linter precisely because the linter has no non-blocking severity (every finding there forces a re-extraction), and the opener is a presentation convention, not garbage output. Judging whether the paragraph is genuinely free of jargon is deliberately out of scope and is *not* folded into the description-quality check (§7.3), which is blocking.
 
 ### 7.3 Description quality check
 

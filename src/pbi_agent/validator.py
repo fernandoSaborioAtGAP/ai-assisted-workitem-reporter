@@ -28,6 +28,21 @@ _FENCE_RE = re.compile(r"^```[a-z]*\n?(.*?)\n?```$", re.DOTALL)
 _TAG_RE = re.compile(r"^[A-Za-z0-9 ]+$")
 _BRACKET_TAG_RE = re.compile(r"^\[([^\]]+)\](.*)$", re.DOTALL)
 
+# ── Plain-terms opener (DESIGN §7.2) ─────────────────────────────────────────
+# Deliberately loose: the heading may be <h2>/<h3>/<strong>, wrapped in <p>,
+# numbered ("0."), colon-suffixed, or upper-cased, so strip tags and look for the
+# phrase near the top of the visible text rather than matching an exact HTML
+# shape. Warning-only: a false negative costs one stderr line, never a retry.
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_PLAIN_TERMS_HEAD_CHARS = 400
+_PLAIN_TERMS_RE = re.compile(r"\bin\s+plain\s+(?:terms|english|language)\b", re.IGNORECASE)
+
+
+def _has_plain_terms_opening(description: str) -> bool:
+    """True if the description opens with a plain-language 'In plain terms' section."""
+    head = _TAG_STRIP_RE.sub(" ", description)[:_PLAIN_TERMS_HEAD_CHARS]
+    return bool(_PLAIN_TERMS_RE.search(head))
+
 
 def _check_description_quality(
     description: str,
@@ -171,6 +186,21 @@ def validate(
             )
         )
     else:
+        if not _has_plain_terms_opening(desc):
+            warnings.append(
+                FieldError(
+                    field="description",
+                    message=(
+                        "Description does not open with a plain-language "
+                        "'In plain terms' section (not blocking; submitted as-is)."
+                    ),
+                    suggestion=(
+                        "Add an <h3>In plain terms</h3> heading plus one 2-4 sentence "
+                        "paragraph at the top of the description, describing the problem "
+                        "and its cause without code identifiers or file references."
+                    ),
+                )
+            )
         try:
             quality = _check_description_quality(
                 desc,

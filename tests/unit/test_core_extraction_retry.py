@@ -19,6 +19,7 @@ from pbi_agent.models import (
     Draft,
     DuplicateDetectionConfig,
     EmbeddingConfig,
+    FieldError,
     LinterResult,
     LlmConfig,
     RetryConfig,
@@ -112,6 +113,25 @@ def test_draft_incomplete_all_attempts_returns_needs_info() -> None:
     assert mf.field == "input"
     assert "acceptance_criteria" in mf.prompt
     assert "cut off" in mf.prompt.lower()
+
+
+def test_validator_warning_does_not_spend_retry_budget() -> None:
+    """A validator warning (e.g. missing plain-terms opener) must not trigger re-extraction."""
+    warning = FieldError(field="description", message="…no plain-language opener…")
+    with (
+        patch.object(core._ext, "extract", return_value=(_make_draft(), 10, 20)) as mock_extract,
+        patch.object(core._ext, "extract_with_feedback") as mock_retry,
+        patch.object(core._lint, "lint", return_value=LinterResult(ok=True)),
+        patch.object(
+            core._val, "validate", return_value=ValidationResult(ok=True, warnings=[warning])
+        ),
+    ):
+        resp = core.draft([], config=_make_config(), recorder=_recorder())
+
+    assert resp.status == "ready"
+    assert resp.warnings == [warning]
+    assert mock_extract.call_count == 1
+    mock_retry.assert_not_called()
 
 
 def test_draft_non_incomplete_llm_error_still_raises() -> None:
