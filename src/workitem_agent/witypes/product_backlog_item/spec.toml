@@ -1,0 +1,31 @@
+# Product Backlog Item — the type this tool originally supported.
+#
+# This spec encodes today's behaviour exactly. `include` order is the ADO
+# JSON-patch order, and it deliberately matches the hand-written op sequence in
+# ado/workitems.py (Title, Description, AcceptanceCriteria, AreaPath,
+# IterationPath, then Tags) so the parity gate can compare patch documents
+# byte for byte.
+#
+# Field definitions come from common/fields.toml; nothing here needs overriding.
+
+ado_name = "Product Backlog Item"
+label    = "PBI"
+
+include = [
+  "title",
+  "description",
+  "acceptance_criteria",
+  "area_path",
+  "iteration_path",
+  "tags",
+]
+
+narrative_field = "description"
+title_field     = "title"
+
+# Duplicate search stays within this type for now. Cross-type awareness arrives
+# with the other types, configured per type — see DESIGN §10.4.
+dup_search_types = ["Product Backlog Item"]
+
+[defaults]
+require_subtype_tag = true

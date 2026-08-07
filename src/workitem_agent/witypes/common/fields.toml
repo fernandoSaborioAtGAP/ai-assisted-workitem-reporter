@@ -1,0 +1,82 @@
+# Shared field definitions. A type's spec.toml pulls these in by name via
+# `include = [...]`, and may replace any of them with an inline [[fields]] entry.
+#
+# The `message` / `suggestion` keys on a rule override the primitive's built-in
+# text; `{label}` renders the owning type's short label ("PBI", "Bug"), so one
+# shared definition can word itself correctly for every type that includes it.
+#
+# Emptiness is expressed as rules (non_empty_list / non_empty_string / min_chars)
+# rather than derived from `required`, so each field has exactly one message for
+# being empty. `required` drives the extractor tool schema and the linter.
+
+[fields.title]
+kind          = "string"
+label         = "Title"
+ado_field     = "System.Title"
+required      = true
+shaper        = "text"
+preview_label = "Title"
+rules = [
+  { rule = "length_between", min = 10, max = 255, suggestion = "Short title needed. If you want a sub-type tag like [Zero Stubs], include it." },
+  { rule = "bracket_subtype_after_prepend", message = "Title must contain a subtype tag after the prepend, e.g. [Zero Stubs] description of issue", suggestion = "Short title needed. If you want a sub-type tag like [Zero Stubs], include it." },
+]
+
+[fields.description]
+kind      = "html"
+label     = "Description"
+ado_field = "System.Description"
+required  = true
+shaper    = "html"
+rules = [
+  { rule = "min_chars", min = 50, suggestion = "Provide a more complete description of the issue." },
+  { rule = "plain_terms_opener", severity = "warning", message = "Description does not open with a plain-language 'In plain terms' section (not blocking; submitted as-is).", suggestion = """\
+Add an <h3>In plain terms</h3> heading plus one 2-4 sentence paragraph at the top of the \
+description, describing the problem and its cause without code identifiers or file references.\
+""" },
+  { rule = "llm_description_quality", prompt = "description_quality" },
+]
+
+[fields.acceptance_criteria]
+kind          = "string_list"
+label         = "Acceptance criteria"
+item_label    = "Criterion"
+ado_field     = "Microsoft.VSTS.Common.AcceptanceCriteria"
+required      = true
+shaper        = "html_ul_li"
+preview_label = "AC"
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "non_empty_list", message = "At least one acceptance criterion is required.", suggestion = "What needs to be true for this {label} to be considered done? List one or more criteria." },
+  { rule = "min_words_each", n = 5, suggestion = "Each criterion must describe a testable condition in at least 5 words." },
+]
+
+# Sourced from config, never extracted, so the LLM cannot invent a destination.
+[fields.area_path]
+kind      = "string"
+label     = "Area path"
+ado_field = "System.AreaPath"
+required  = true
+extract   = false
+lintable  = false
+shaper    = "text"
+rules     = [{ rule = "non_empty_string" }]
+
+[fields.iteration_path]
+kind      = "string"
+label     = "Iteration path"
+ado_field = "System.IterationPath"
+required  = true
+extract   = false
+lintable  = false
+shaper    = "text"
+rules     = [{ rule = "non_empty_string" }]
+
+[fields.tags]
+kind          = "string_list"
+label         = "Tags"
+item_label    = "Tag"
+ado_field     = "System.Tags"
+required      = false
+shaper        = "semicolon_join"
+omit_if_empty = true
+rules         = [{ rule = "tag_charset", max_len = 40, severity = "warning" }]
