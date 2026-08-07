@@ -8,7 +8,7 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.cli import _cmd_check
+from workitem_agent.cli import _cmd_check
 
 # Minimal config used by all tests in this module
 _CONFIG_TOML = """\

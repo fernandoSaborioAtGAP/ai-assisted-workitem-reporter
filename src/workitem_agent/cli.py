@@ -1,0 +1,864 @@
+"""CLI entry point for workitem-report."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json as _json
+import logging
+import os
+import sys
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from dotenv import find_dotenv, load_dotenv
+
+import workitem_agent
+import workitem_agent.core as core
+from workitem_agent.ado.client import AdoClient
+from workitem_agent.ado.workitems import (
+    validate_area_path,
+    validate_iteration_path,
+)
+from workitem_agent.config import load_config
+from workitem_agent.errors import (
+    AdoAuthError,
+    AdoNotFoundError,
+    ConfigError,
+    WorkItemAgentError,
+)
+from workitem_agent.input_parser import parse_input
+from workitem_agent.models import AgentConfig, Draft, Relation
+from workitem_agent.relations import parse_relations_spec
+from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
+
+
+def _env_with_legacy(name: str, legacy: str, default: str) -> str:
+    """Read WORKITEM_AGENT_* with a PBI_AGENT_* fallback for pre-rename setups."""
+    return os.environ.get(name) or os.environ.get(legacy) or default
+
+
+def _setup_logging(debug: bool = False) -> None:
+    if debug:
+        level_name = _env_with_legacy(
+            "WORKITEM_AGENT_LOG_LEVEL", "PBI_AGENT_LOG_LEVEL", "DEBUG"
+        ).upper()
+        level = getattr(logging, level_name, logging.DEBUG)
+        logging.basicConfig(
+            stream=sys.stderr,
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+        logging.root.setLevel(level)
+        logging.getLogger("workitem_agent").setLevel(level)
+    else:
+        level_name = _env_with_legacy(
+            "WORKITEM_AGENT_LOG_LEVEL", "PBI_AGENT_LOG_LEVEL", "WARNING"
+        ).upper()
+        level = getattr(logging, level_name, logging.WARNING)
+        logging.basicConfig(
+            stream=sys.stderr,
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+        logging.root.setLevel(level)
+        # Route workitem_agent.* to a NullHandler and cut off propagation so that
+        # any subsequent setLevel(INFO) calls by third-party libraries cannot
+        # resurrect suppressed records.
+        _pbi = logging.getLogger("workitem_agent")
+        _pbi.addHandler(logging.NullHandler())
+        _pbi.propagate = False
+        for noisy in (
+            "httpx",
+            "sentence_transformers",
+            "transformers",
+            "huggingface_hub",
+            "huggingface_hub.utils._http",
+        ):
+            logging.getLogger(noisy).setLevel(logging.ERROR)
+        os.environ.setdefault("TQDM_DISABLE", "1")
+
+
+def _relations_arg(value: str) -> list[Relation]:
+    """argparse ``type`` adapter for ``--relations``.
+
+    Delegates parsing to workitem_agent.relations.parse_relations_spec and re-raises
+    its ValueError as an ArgumentTypeError so argparse reports a clean message.
+    """
+    try:
+        return parse_relations_spec(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="workitem-report",
+        description="AI-powered Azure DevOps PBI reporter.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"workitem-report {workitem_agent.__version__}",
+    )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="Path to config file (default: auto-discover workitem-agent.toml).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate configuration and ADO connectivity, then exit.",
+    )
+    parser.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Exit non-zero with structured error JSON instead of prompting for missing fields.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show draft preview; do not submit to ADO.",
+    )
+    parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Emit raw JSON result to stdout for scripting.",
+    )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
+    )
+    parser.add_argument(
+        "--no-report",
+        dest="no_report",
+        action="store_true",
+        help="Do not write a Markdown report file to the results directory for this run.",
+    )
+    parser.add_argument(
+        "--search",
+        action="store_true",
+        help=(
+            "Search for existing related PBIs without creating one. "
+            "INPUT may be a file, directory, or inline text query."
+        ),
+    )
+    parser.add_argument(
+        "--relations",
+        metavar="SPEC",
+        type=_relations_arg,
+        default=None,
+        help=(
+            "Override the configured work-item links for this run. Comma-separated "
+            "<relation>:<id> pairs, e.g. --relations 'parent:760879,affects:772322' "
+            "(a bare <id> defaults to 'related'). Replaces [defaults].relations "
+            "entirely; pass an empty string to create the PBI with no links."
+        ),
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable verbose logging (HTTP calls, model traces, etc.).",
+    )
+    parser.add_argument(
+        "input",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="INPUT",
+        help="Path to a markdown file or directory to report as a PBI.",
+    )
+    return parser
+
+
+def _print_preview(draft_obj: Draft, attachment_paths: list[Path] | None = None) -> None:
+    """Print a human-readable preview of the draft to stderr. Required per DESIGN §8.5."""
+    print("\n--- Draft Preview ---", file=sys.stderr)
+    print(f"  Title:  {draft_obj.title}", file=sys.stderr)
+    print(f"  Area:   {draft_obj.area_path}", file=sys.stderr)
+    print(f"  Sprint: {draft_obj.iteration_path}", file=sys.stderr)
+    if draft_obj.relations:
+        links = ", ".join(f"{r.relation} #{r.id}" for r in draft_obj.relations)
+        print(f"  Links:  {links}", file=sys.stderr)
+    if draft_obj.tags:
+        print(f"  Tags:   {', '.join(draft_obj.tags)}", file=sys.stderr)
+    for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
+        print(f"  AC{i}: {criterion}", file=sys.stderr)
+    if attachment_paths:
+        print("  Attachments:", file=sys.stderr)
+        for p in attachment_paths:
+            print(f"    {p.name}", file=sys.stderr)
+    print("--- End Preview ---\n", file=sys.stderr)
+
+
+def _print_submit_result(item: dict[str, Any]) -> None:
+    """Print human-readable submit outcome to stdout."""
+    outcome = item["outcome"]
+    resp = item["response"] or {}
+    if outcome == "created":
+        print(f"✓ Created PBI #{item['pbi_id']}")
+        print(f"  {item['url']}")
+        print(f"  Title: {resp.get('title', '')}")
+        weak = resp.get("weak_matches", [])
+        if weak:
+            print("  Similar existing PBIs found:")
+            for m in weak:
+                print(f"    #{m['id']} (score {m['similarity']:.2f}): {m['title']}")
+                print(f"    {m['url']}")
+    elif outcome == "appended":
+        print(f"✓ Appended to existing PBI #{item['pbi_id']}")
+        print(f"  {item['url']}")
+        print(f"  New info added: {resp.get('comment_added', '')}")
+    else:  # no-op
+        print(f"— No action taken (duplicate of PBI #{item['pbi_id']})")
+        print(f"  {item['url']}")
+        print(f"  Reason: {resp.get('reason', '')}")
+
+
+def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Derive display fields for one result, shared by the terminal table and report file.
+
+    Returns: source, outcome, pbi_id (int|None), url (str|None),
+             pbi_display ("#123" | "—"), title, details.
+    """
+    outcome = item["outcome"]
+    source = Path(item["path"]).name
+    pbi_id = item["pbi_id"]
+    resp = item["response"] or {}
+
+    if outcome == "failed":
+        title = source
+    elif outcome == "dry-run":
+        draft = item.get("draft") or {}
+        title = draft.get("title", source) if isinstance(draft, dict) else source
+    else:
+        title = resp.get("title", source)
+
+    if outcome == "failed":
+        details = item.get("error") or ""
+    elif outcome == "no-op":
+        details = resp.get("reason", "")
+    elif outcome == "appended":
+        details = resp.get("comment_added", "")
+    else:
+        details = ""
+
+    return {
+        "source": source,
+        "outcome": outcome,
+        "pbi_id": pbi_id,
+        "url": item.get("url"),
+        "pbi_display": f"#{pbi_id}" if pbi_id is not None else "—",
+        "title": title,
+        "details": details,
+    }
+
+
+def _summary_line(results: list[dict[str, Any]]) -> str:
+    """Build the '<N> processed — …' summary line shared by terminal and report file."""
+    counts: dict[str, int] = {}
+    for item in results:
+        counts[item["outcome"]] = counts.get(item["outcome"], 0) + 1
+    parts = [
+        f"{counts[label]} {label}"
+        for label in ("created", "appended", "no-op", "dry-run", "failed")
+        if counts.get(label)
+    ]
+    return f"{len(results)} processed — {', '.join(parts) if parts else 'none'}"
+
+
+def _print_batch_report(results: list[dict[str, Any]]) -> None:
+    """Print batch summary table to stdout."""
+    col_source = 28
+    col_outcome = 11
+    col_id = 10
+    col_title = 50
+
+    def _trunc(text: str, width: int) -> str:
+        return text if len(text) <= width else text[: width - 1] + "…"
+
+    header = f"{'Source':<{col_source}}  {'Outcome':<{col_outcome}}  {'PBI ID':<{col_id}}  Title"
+    sep = f"{'-' * col_source}  {'-' * col_outcome}  {'-' * col_id}  {'-' * col_title}"
+    print()
+    print(header)
+    print(sep)
+
+    for item in results:
+        f = _row_fields(item)
+        # Failed rows have no real title; surface the error in the Title column instead.
+        title = f["details"] if f["outcome"] == "failed" and f["details"] else f["title"]
+        source = _trunc(f["source"], col_source)
+        title = _trunc(title, col_title)
+        print(
+            f"{source:<{col_source}}  {f['outcome']:<{col_outcome}}  "
+            f"{f['pbi_display']:<{col_id}}  {title}"
+        )
+
+    print(sep)
+    print(_summary_line(results))
+
+
+def _slug(text: str) -> str:
+    """Filesystem-safe slug for a report filename component."""
+    safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in text).strip()
+    return safe.replace(" ", "_") or "report"
+
+
+def _md_cell(text: str) -> str:
+    """Escape a value for use inside a Markdown table cell."""
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+
+
+def _write_report_file(
+    results: list[dict[str, Any]],
+    *,
+    source_label: str,
+    dry_run: bool,
+    cfg: AgentConfig,
+    no_report: bool,
+) -> Path | None:
+    """Write a Markdown report of the run to <cwd>/<report.dir>. Return its path or None.
+
+    Returns None (writing nothing) when suppressed via --no-report or [report].enabled.
+    """
+    if no_report or not cfg.report.enabled:
+        return None
+
+    out_dir = Path.cwd() / cfg.report.dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    out_path = out_dir / f"{_slug(source_label)}-{now.strftime('%Y%m%dT%H%M%S')}.md"
+
+    lines: list[str] = ["# PBI report", ""]
+    lines.append(f"- Source: `{source_label}`")
+    lines.append(f"- Generated: {now.strftime('%Y-%m-%d %H:%M:%S')}")
+    if dry_run:
+        lines.append("- Mode: dry run — nothing submitted")
+    lines += [
+        "",
+        "| Source | Outcome | PBI ID | Title | Details |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for item in results:
+        f = _row_fields(item)
+        if f["url"] and f["pbi_id"] is not None:
+            pbi_md = f"[#{f['pbi_id']}]({f['url']})"
+        else:
+            pbi_md = f["pbi_display"]
+        lines.append(
+            f"| {_md_cell(f['source'])} | {f['outcome']} | {pbi_md} "
+            f"| {_md_cell(f['title'])} | {_md_cell(f['details'])} |"
+        )
+    lines += ["", _summary_line(results), ""]
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
+
+
+async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
+    """Run all ADO connectivity and path validation checks.
+
+    Returns a list of error messages (empty = all good).
+    """
+    errors: list[str] = []
+    ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+
+    # Check LLM API key (non-blocking: --check must not require a working LLM)
+    llm_key_var = cfg.llm.api_key_env_var
+    if not os.environ.get(llm_key_var):
+        print(
+            f"  Warning: {llm_key_var} not set — LLM features will fail when used.",
+            file=sys.stderr,
+        )
+
+    # Get ADO PAT
+    pat = os.environ.get(cfg.azure_devops.pat_env_var)
+    if not pat:
+        errors.append(
+            f"ADO PAT not set. Set the environment variable "
+            f"'{cfg.azure_devops.pat_env_var}' and rerun."
+        )
+        ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+        recorder.record(
+            "check", outcome="failed", ts_start=ts_start, ts_end=ts_end, error_class="MissingPat"
+        )
+        return errors
+
+    client = AdoClient(cfg.azure_devops.org_url, cfg.azure_devops.project, pat)
+
+    # Validate area path
+    area_path = cfg.defaults.area_path
+    try:
+        await validate_area_path(client, area_path)
+        print(f"  [OK] area_path '{area_path}' exists", file=sys.stderr)
+        recorder.record(
+            "check",
+            outcome="ok",
+            ado_status=200,
+            ts_start=ts_start,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+        )
+    except AdoAuthError as exc:
+        errors.append(str(exc))
+        recorder.record(
+            "check",
+            outcome="failed",
+            ado_status=exc.status,
+            ts_start=ts_start,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+            error_class="AdoAuthError",
+        )
+        return errors  # no point continuing if auth is broken
+    except AdoNotFoundError as exc:
+        errors.append(f"area_path '{area_path}' does not exist in ADO ({exc.status}).")
+        recorder.record(
+            "check",
+            outcome="failed",
+            ado_status=exc.status,
+            ts_start=ts_start,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+            error_class="AdoNotFoundError",
+        )
+
+    # Validate iteration path
+    iteration_path = cfg.defaults.iteration_path
+    iter_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+    try:
+        await validate_iteration_path(client, iteration_path)
+        print(f"  [OK] iteration_path '{iteration_path}' exists", file=sys.stderr)
+        recorder.record(
+            "check",
+            outcome="ok",
+            ado_status=200,
+            ts_start=iter_start,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+        )
+    except AdoNotFoundError as exc:
+        errors.append(f"iteration_path '{iteration_path}' does not exist in ADO ({exc.status}).")
+        recorder.record(
+            "check",
+            outcome="failed",
+            ado_status=exc.status,
+            ts_start=iter_start,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+            error_class="AdoNotFoundError",
+        )
+
+    # Relation targets are not pre-validated; ADO rejects invalid links at create time.
+
+    return errors
+
+
+def _cmd_check(config_path: Path | None) -> int:
+    """Validate config and ADO connectivity, return exit code."""
+    try:
+        cfg = load_config(config_path)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    org = cfg.azure_devops.org_url
+    project = cfg.azure_devops.project
+    print(f"Config OK  ({org} / {project})", file=sys.stderr)
+
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    errors = asyncio.run(_run_ado_checks(cfg, recorder))
+
+    if errors:
+        for err in errors:
+            print(f"  [FAIL] {err}", file=sys.stderr)
+        return 1
+
+    print("All checks passed.", file=sys.stderr)
+    return 0
+
+
+def _process_one(
+    input_path: Path,
+    cfg: AgentConfig,
+    recorder: TelemetryRecorder,
+    *,
+    non_interactive: bool,
+    dry_run: bool,
+    show_preview: bool = True,
+    overrides: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    """Process one input path through draft + optional submit.
+
+    Returns a result dict:
+        path       — str of input_path
+        outcome    — "created" | "appended" | "no-op" | "dry-run" | "failed"
+        pbi_id     — int | None
+        url        — str | None
+        error      — str | None (human-readable failure reason)
+        needs_info — dict | None (structured needs_info payload for non-interactive failures)
+        draft      — dict | None (DraftResponse.model_dump() for dry-run)
+        response   — dict | None (SubmitResponse.model_dump() for submit outcomes)
+    """
+    path_str = str(input_path)
+    _fail: dict[str, Any] = {
+        "path": path_str,
+        "outcome": "failed",
+        "pbi_id": None,
+        "url": None,
+        "error": None,
+        "needs_info": None,
+        "draft": None,
+        "response": None,
+    }
+
+    try:
+        parsed = parse_input(input_path)
+    except FileNotFoundError as exc:
+        return {**_fail, "error": str(exc)}
+
+    if not parsed.text_content and not parsed.attachment_paths:
+        if input_path.is_dir():
+            return {**_fail, "error": "no valid input files found in directory"}
+        return {**_fail, "error": "input is empty"}
+
+    accumulated_text: list[str] = parsed.text_content
+    pending_attachments: list[Path] | None = parsed.attachment_paths or None
+    first_pass = True
+
+    while True:
+        try:
+            draft_response = core.draft(
+                accumulated_text,
+                attachment_paths=pending_attachments if first_pass else None,
+                config=cfg,
+                recorder=recorder,
+                overrides=overrides,
+            )
+        except WorkItemAgentError as exc:
+            return {**_fail, "error": str(exc)}
+        finally:
+            first_pass = False
+
+        for warning in draft_response.warnings:
+            print(f"  Warning ({warning.field}): {warning.message}", file=sys.stderr)
+
+        if draft_response.status == "ready":
+            break
+
+        # status == "needs_info"
+        if non_interactive:
+            payload = {
+                "status": "needs_info",
+                "missing": [m.model_dump() for m in draft_response.missing],
+                "warnings": [w.model_dump() for w in draft_response.warnings],
+            }
+            return {**_fail, "error": "draft is incomplete (needs_info)", "needs_info": payload}
+
+        # Interactive: prompt the user for each missing field
+        print("\nSome fields need clarification:", file=sys.stderr)
+        user_answers: list[str] = []
+        for missing in draft_response.missing:
+            print(f"\n  {missing.prompt}", file=sys.stderr)
+            try:
+                answer = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return {**_fail, "error": "cancelled"}
+            if answer:
+                user_answers.append(f"Additional information for {missing.field}: {answer}")
+
+        if not user_answers:
+            return {**_fail, "error": "no answers provided, aborting"}
+
+        accumulated_text = [*accumulated_text, "\n\n".join(user_answers)]
+
+    assert draft_response.draft is not None
+
+    if show_preview:
+        _print_preview(draft_response.draft, attachment_paths=pending_attachments)
+
+    if dry_run:
+        return {
+            "path": path_str,
+            "outcome": "dry-run",
+            "pbi_id": None,
+            "url": None,
+            "error": None,
+            "needs_info": None,
+            "draft": draft_response.model_dump(),
+            "response": None,
+        }
+
+    try:
+        result = core.submit(draft_response.draft, config=cfg, recorder=recorder)
+    except WorkItemAgentError as exc:
+        return {**_fail, "error": str(exc)}
+
+    outcome_map = {
+        "created": "created",
+        "duplicate_appended": "appended",
+        "duplicate_no_new_info": "no-op",
+    }
+    outcome = outcome_map.get(result.status, result.status)
+
+    return {
+        "path": path_str,
+        "outcome": outcome,
+        "pbi_id": result.pbi_id,
+        "url": result.url,
+        "error": None,
+        "needs_info": None,
+        "draft": None,
+        "response": result.model_dump(),
+    }
+
+
+def _overrides_from_args(args: argparse.Namespace) -> dict[str, object] | None:
+    """Build the per-invocation overrides dict from parsed CLI args.
+
+    Returns None when no override flag was given (so draft() falls back to the
+    configured defaults). An explicit ``--relations ""`` yields
+    ``{"relations": []}``, which clears all links for the run.
+    """
+    rels = getattr(args, "relations", None)
+    if rels is not None:
+        return {"relations": rels}
+    return None
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    """Single-item report. Return exit code."""
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    print("Processing...", file=sys.stderr)
+
+    item = _process_one(
+        args.input,
+        cfg,
+        recorder,
+        non_interactive=args.non_interactive,
+        dry_run=args.dry_run,
+        show_preview=not args.json_output,
+        overrides=_overrides_from_args(args),
+    )
+
+    report_path = _write_report_file(
+        [item],
+        source_label=args.input.name,
+        dry_run=args.dry_run,
+        cfg=cfg,
+        no_report=args.no_report,
+    )
+    if report_path is not None:
+        print(f"Report written to {report_path}", file=sys.stderr)
+
+    if item["outcome"] == "failed":
+        if item["needs_info"] is not None:
+            # --non-interactive always emits structured error JSON to stdout
+            # (DESIGN §11; the needs_info payload is only produced in this mode).
+            print(_json.dumps(item["needs_info"], indent=2))
+        elif args.json_output:
+            print(
+                _json.dumps(
+                    {"status": "failed", "path": item["path"], "error": item["error"]}, indent=2
+                )
+            )
+        else:
+            print(f"pbi-report: {item['error']}", file=sys.stderr)
+            print("pbi-report: PBI was NOT created.", file=sys.stderr)
+        return 1
+
+    if item["outcome"] == "dry-run":
+        if args.json_output:
+            print(_json.dumps(item["draft"], indent=2))
+        else:
+            # Preview was already shown by _process_one (show_preview=True in non-json mode)
+            print("Dry run complete. PBI was NOT submitted.", file=sys.stderr)
+        return 0
+
+    # Success: created | appended | no-op
+    assert item["response"] is not None
+    if args.json_output:
+        print(_json.dumps(item["response"], indent=2))
+    else:
+        _print_submit_result(item)
+    return 0
+
+
+def _cmd_batch(args: argparse.Namespace) -> int:
+    """Batch mode: process each subdirectory of INPUT as one PBI. Return exit code."""
+    batch_dir = args.input
+    if not batch_dir.is_dir():
+        print(f"pbi-report: --batch requires a directory, got: {batch_dir}", file=sys.stderr)
+        return 1
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    subdirs = sorted(p for p in batch_dir.iterdir() if p.is_dir())
+    if not subdirs:
+        print(f"pbi-report: no subdirectories found in {batch_dir}", file=sys.stderr)
+        return 1
+
+    overrides = _overrides_from_args(args)
+    results: list[dict[str, Any]] = []
+    for subdir in subdirs:
+        invocation_id = str(uuid.uuid4())
+        tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+        recorder = TelemetryRecorder(invocation_id, tel_path)
+
+        item = _process_one(
+            subdir,
+            cfg,
+            recorder,
+            non_interactive=True,
+            dry_run=args.dry_run,
+            show_preview=False,
+            overrides=overrides,
+        )
+        results.append(item)
+
+    if args.json_output:
+        print(_json.dumps(results, indent=2))
+    else:
+        _print_batch_report(results)
+
+    report_path = _write_report_file(
+        results,
+        source_label=batch_dir.name,
+        dry_run=args.dry_run,
+        cfg=cfg,
+        no_report=args.no_report,
+    )
+    if report_path is not None:
+        print(f"Report written to {report_path}", file=sys.stderr)
+
+    failed_count = sum(1 for r in results if r["outcome"] == "failed")
+    return 1 if failed_count else 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    """Search for existing related PBIs without creating one. Return exit code."""
+    if (
+        getattr(args, "dry_run", False)
+        or getattr(args, "batch", False)
+        or getattr(args, "non_interactive", False)
+    ):
+        print(
+            "pbi-report: --search cannot be combined with --dry-run, --batch, or --non-interactive",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.input is None:
+        print(
+            "pbi-report: --search requires an INPUT (file path, directory, or quoted text query)",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        return 1
+
+    invocation_id = str(uuid.uuid4())
+    tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
+    recorder = TelemetryRecorder(invocation_id, tel_path)
+
+    # Resolve query: existing file/dir → parse_input; non-existent path → inline text
+    input_path: Path = args.input
+    if input_path.exists():
+        try:
+            parsed = parse_input(input_path)
+        except FileNotFoundError as exc:
+            print(f"pbi-report: {exc}", file=sys.stderr)
+            return 1
+        if not parsed.text_content:
+            print("pbi-report: no text content found in input", file=sys.stderr)
+            return 1
+        query = "\n\n".join(parsed.text_content)
+    else:
+        query = str(input_path)
+
+    print("Searching for existing PBIs...", file=sys.stderr)
+
+    try:
+        result = core.search(query, config=cfg, recorder=recorder)
+    except WorkItemAgentError as exc:
+        if args.json_output:
+            print(_json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+        else:
+            print(f"pbi-report: search failed — {exc}", file=sys.stderr)
+        return 1
+
+    if args.json_output:
+        print(
+            _json.dumps(
+                {
+                    "status": "search_results",
+                    "query": query[:120],
+                    "candidates": [c.model_dump() for c in result.candidates],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if not result.candidates:
+        print("No matching PBIs found.", file=sys.stderr)
+        return 0
+
+    col_score = 7
+    col_id = 10
+    col_title = 55
+    print(f"\n  {'#':<4} {'Score':<{col_score}} {'ID':<{col_id}} Title")
+    print(f"  {'-' * 4} {'-' * col_score} {'-' * col_id} {'-' * col_title}")
+    for i, c in enumerate(result.candidates, 1):
+        title = c.title if len(c.title) <= col_title else c.title[: col_title - 1] + "…"
+        print(f"  {i:<4} {c.similarity:<{col_score}.2f} {c.id:<{col_id}} {title}")
+    print(f"\n{len(result.candidates)} match(es) found. No PBI was created.")
+    return 0
+
+
+def main() -> None:
+    load_dotenv(find_dotenv(usecwd=True))  # dev convenience; no-op if no .env found
+    parser = _build_parser()
+    args = parser.parse_args()
+    _setup_logging(debug=args.debug)
+
+    if args.check:
+        sys.exit(_cmd_check(args.config))
+
+    if args.search:
+        sys.exit(_cmd_search(args))
+
+    if args.input is None:
+        parser.print_help(sys.stderr)
+        sys.exit(0)
+
+    if args.batch:
+        sys.exit(_cmd_batch(args))
+
+    sys.exit(_cmd_report(args))
+
+
+if __name__ == "__main__":
+    main()

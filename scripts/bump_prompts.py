@@ -1,6 +1,6 @@
 """Increment the PATCH version of each changed prompt file.
 
-Scans git status for modified/untracked .md files under src/pbi_agent/prompts/.
+Scans git status for modified/untracked .md files under src/workitem_agent/prompts/.
 For each changed file, bumps its 'version:' PATCH component and updates
 'last_modified:' to today's date (YYYY-MM-DD).
 
@@ -16,7 +16,7 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
-PROMPTS_DIR = ROOT / "src" / "pbi_agent" / "prompts"
+PROMPTS_DIR = ROOT / "src" / "workitem_agent" / "prompts"
 
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 VERSION_RE = re.compile(r"^(\s*version:\s*)(\d+\.\d+\.\d+)([ \t]*)$", re.MULTILINE)

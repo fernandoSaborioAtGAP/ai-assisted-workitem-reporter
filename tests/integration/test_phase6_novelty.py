@@ -8,23 +8,17 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.core import submit
-from pbi_agent.dup_detector import DupResult
-from pbi_agent.errors import LLMError
-from pbi_agent.models import (
+from tests.conftest import make_config, make_draft
+from workitem_agent.core import submit
+from workitem_agent.engine.dup_detector import DupResult
+from workitem_agent.errors import LLMError
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     Draft,
-    DuplicateDetectionConfig,
     EmbeddingConfig,
-    LlmConfig,
-    RetryConfig,
     SearchCandidate,
-    TelemetryConfig,
-    TitleConfig,
 )
-from pbi_agent.telemetry import TelemetryRecorder
+from workitem_agent.telemetry import TelemetryRecorder
 
 ORG = "https://dev.azure.com/testorg"
 PROJECT = "TestProject"
@@ -43,20 +37,18 @@ def _make_draft(**overrides: object) -> Draft:
         "tags": [],
         "relations": [],
     }
-    defaults.update(overrides)
-    return Draft(**defaults)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **overrides})
 
 
 def _make_config() -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(org_url=ORG, project=PROJECT, pat_env_var="ADO_PAT"),
-        defaults=DefaultsConfig(area_path=f"{PROJECT}\\MyArea", iteration_path=PROJECT),
-        title=TitleConfig(prepend="[Tag]", require_subtype_tag=False),
-        duplicate_detection=DuplicateDetectionConfig(),
+    return make_config(
+        org_url=ORG,
+        project=PROJECT,
+        prepend="[Tag]",
+        require_subtype_tag=False,
         embedding=EmbeddingConfig(provider="local"),
-        llm=LlmConfig(api_key_env_var="ANTHROPIC_API_KEY", novelty_judge_model="claude-sonnet-4-6"),
-        retry=RetryConfig(),
-        telemetry=TelemetryConfig(enabled=False),
+        api_key_env_var="ANTHROPIC_API_KEY",
+        novelty_judge_model="claude-sonnet-4-6",
     )
 
 
@@ -104,10 +96,10 @@ def test_submit_strong_match_appended(monkeypatch: pytest.MonkeyPatch) -> None:
     dup_with_strong = DupResult(strong_matches=[_strong_candidate()])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_with_strong),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_with_strong),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
         patch(
-            "pbi_agent.core.judge_novelty",
+            "workitem_agent.core.judge_novelty",
             return_value=(True, "Crash also happens on the dashboard screen."),
         ),
     ):
@@ -132,9 +124,9 @@ def test_submit_strong_match_no_action(monkeypatch: pytest.MonkeyPatch) -> None:
     dup_with_strong = DupResult(strong_matches=[_strong_candidate()])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_with_strong),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
-        patch("pbi_agent.core.judge_novelty", return_value=(False, None)),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_with_strong),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.judge_novelty", return_value=(False, None)),
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
@@ -159,10 +151,10 @@ def test_submit_strong_match_judge_fails_creates(monkeypatch: pytest.MonkeyPatch
     dup_with_strong = DupResult(strong_matches=[_strong_candidate()])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_with_strong),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_with_strong),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
         patch(
-            "pbi_agent.core.judge_novelty",
+            "workitem_agent.core.judge_novelty",
             side_effect=LLMError("Anthropic API error: timeout"),
         ),
     ):

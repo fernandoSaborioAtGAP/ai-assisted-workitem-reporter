@@ -9,7 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.cli import (
+from tests.conftest import make_draft
+from workitem_agent.cli import (
     _build_parser,
     _cmd_batch,
     _cmd_report,
@@ -17,8 +18,8 @@ from pbi_agent.cli import (
     _overrides_from_args,
     _process_one,
 )
-from pbi_agent.errors import PbiAgentError
-from pbi_agent.models import (
+from workitem_agent.errors import PbiAgentError
+from workitem_agent.models import (
     Draft,
     DraftResponse,
     MissingField,
@@ -53,7 +54,7 @@ def config_file(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def ready_draft() -> Draft:
-    return Draft(
+    return make_draft(
         title="[TestProject] [BugFix] Login crashes on empty password",
         description="<p>Login crashes. Expected: validation error. Actual: 500.</p>",
         acceptance_criteria=["Error shown for empty password"],
@@ -115,9 +116,9 @@ def test_process_one_dry_run_skips_submit(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response) as mock_draft,
-        patch("pbi_agent.cli.core.submit") as mock_submit,
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response) as mock_draft,
+        patch("workitem_agent.cli.core.submit") as mock_submit,
     ):
         result = _process_one(
             input_file,
@@ -145,8 +146,8 @@ def test_process_one_dry_run_returns_draft_data(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
     ):
         result = _process_one(
             input_file,
@@ -178,8 +179,8 @@ def test_process_one_dry_run_preview_lists_attachments(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=parsed),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.parse_input", return_value=parsed),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
     ):
         result = _process_one(
             input_dir,
@@ -214,8 +215,8 @@ def test_process_one_needs_info_non_interactive_returns_failed(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=needs_info_response),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=needs_info_response),
     ):
         result = _process_one(
             input_file,
@@ -257,9 +258,11 @@ def test_process_one_needs_info_interactive_loops_and_recovers(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", side_effect=[needs_info, ready_response]) as mock_draft,
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch(
+            "workitem_agent.cli.core.draft", side_effect=[needs_info, ready_response]
+        ) as mock_draft,
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
         patch("builtins.input", return_value="Here are the missing acceptance criteria."),
     ):
         result = _process_one(
@@ -293,9 +296,9 @@ def test_process_one_submit_created(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         result = _process_one(
             input_file,
@@ -331,9 +334,9 @@ def test_process_one_submit_appended(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=appended),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=appended),
     ):
         result = _process_one(
             input_file,
@@ -367,9 +370,9 @@ def test_process_one_submit_no_op(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=no_op),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=no_op),
     ):
         result = _process_one(
             input_file,
@@ -398,7 +401,7 @@ def test_process_one_empty_input_fails(tmp_path: Path) -> None:
     cfg = MagicMock()
     recorder = MagicMock()
 
-    with patch("pbi_agent.cli.parse_input", return_value=empty_parsed):
+    with patch("workitem_agent.cli.parse_input", return_value=empty_parsed):
         result = _process_one(
             input_file,
             cfg,
@@ -420,7 +423,7 @@ def test_process_one_empty_dir_reports_directory_error(tmp_path: Path) -> None:
     cfg = MagicMock()
     recorder = MagicMock()
 
-    with patch("pbi_agent.cli.parse_input", return_value=empty_parsed):
+    with patch("workitem_agent.cli.parse_input", return_value=empty_parsed):
         result = _process_one(
             tmp_path,
             cfg,
@@ -434,7 +437,7 @@ def test_process_one_empty_dir_reports_directory_error(tmp_path: Path) -> None:
     assert "directory" in (result["error"] or "")
 
 
-def test_process_one_pbi_agent_error_fails(
+def test_process_one_workitem_agent_error_fails(
     tmp_path: Path,
 ) -> None:
     input_file = tmp_path / "issue.md"
@@ -444,8 +447,8 @@ def test_process_one_pbi_agent_error_fails(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", side_effect=PbiAgentError("LLM timeout")),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", side_effect=PbiAgentError("LLM timeout")),
     ):
         result = _process_one(
             input_file,
@@ -510,9 +513,9 @@ def test_process_one_forwards_overrides_to_draft(
     recorder = MagicMock()
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response) as mock_draft,
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response) as mock_draft,
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         _process_one(
             input_file,
@@ -542,10 +545,10 @@ def test_cmd_report_dry_run_json(
     args = _make_args(config_file, input_file, dry_run=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit") as mock_submit,
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit") as mock_submit,
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -570,10 +573,10 @@ def test_cmd_report_json_success(
     args = _make_args(config_file, input_file, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -599,10 +602,10 @@ def test_cmd_report_json_processing_message_goes_to_stderr(
     args = _make_args(config_file, input_file, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -628,9 +631,9 @@ def test_cmd_report_non_interactive_json_needs_info_prints_json(
     args = _make_args(config_file, input_file, non_interactive=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
-        patch("pbi_agent.cli.core.draft", return_value=needs_info),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
+        patch("workitem_agent.cli.core.draft", return_value=needs_info),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -659,9 +662,9 @@ def test_cmd_report_non_interactive_needs_info_emits_json_without_json_flag(
     args = _make_args(config_file, input_file, non_interactive=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
-        patch("pbi_agent.cli.core.draft", return_value=needs_info),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input("vague")),
+        patch("workitem_agent.cli.core.draft", return_value=needs_info),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -684,9 +687,9 @@ def test_cmd_report_failure_json_mode(
     args = _make_args(config_file, input_file, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", side_effect=PbiAgentError("LLM error")),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", side_effect=PbiAgentError("LLM error")),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_report(args)
 
@@ -724,10 +727,10 @@ def test_cmd_batch_processes_each_subdir(
         return ready_response
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", side_effect=fake_draft),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", side_effect=fake_draft),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_batch(args)
 
@@ -760,10 +763,10 @@ def test_cmd_batch_partial_failure_returns_1(
         return ready_response
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", side_effect=flaky_draft),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", side_effect=flaky_draft),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_batch(args)
 
@@ -786,10 +789,10 @@ def test_cmd_batch_json_output(
     args = _make_args(config_file, batch_dir, batch=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_batch(args)
 
@@ -816,10 +819,10 @@ def test_cmd_batch_dry_run(
     args = _make_args(config_file, batch_dir, batch=True, dry_run=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=_make_parsed_input()),
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit") as mock_submit,
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit") as mock_submit,
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_batch(args)
 
@@ -841,7 +844,7 @@ def test_cmd_batch_not_a_directory(
 
     args = _make_args(config_file, not_a_dir, batch=True)
 
-    with patch("pbi_agent.cli.TelemetryRecorder"):
+    with patch("workitem_agent.cli.TelemetryRecorder"):
         rc = _cmd_batch(args)
 
     assert rc == 1
@@ -858,7 +861,7 @@ def test_cmd_batch_empty_directory(
 
     args = _make_args(config_file, batch_dir, batch=True)
 
-    with patch("pbi_agent.cli.TelemetryRecorder"):
+    with patch("workitem_agent.cli.TelemetryRecorder"):
         rc = _cmd_batch(args)
 
     assert rc == 1
@@ -906,9 +909,9 @@ def test_search_file_input(
     args = _make_search_args(config_file, notes_file)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=parsed) as mock_parse,
-        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=parsed) as mock_parse,
+        patch("workitem_agent.cli.core.search", return_value=result) as mock_search,
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -937,9 +940,9 @@ def test_search_dir_input(
     args = _make_search_args(config_file, issue_dir)
 
     with (
-        patch("pbi_agent.cli.parse_input", return_value=parsed) as mock_parse,
-        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.parse_input", return_value=parsed) as mock_parse,
+        patch("workitem_agent.cli.core.search", return_value=result) as mock_search,
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -962,8 +965,8 @@ def test_search_inline_text(
     args = _make_search_args(config_file, inline_query)
 
     with (
-        patch("pbi_agent.cli.core.search", return_value=result) as mock_search,
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.core.search", return_value=result) as mock_search,
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -994,8 +997,8 @@ def test_search_json_output(
     args = _make_search_args(config_file, inline_query, json_output=True)
 
     with (
-        patch("pbi_agent.cli.core.search", return_value=result),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.core.search", return_value=result),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -1030,8 +1033,8 @@ def test_search_human_output(
     args = _make_search_args(config_file, inline_query)
 
     with (
-        patch("pbi_agent.cli.core.search", return_value=result),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.core.search", return_value=result),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -1057,8 +1060,8 @@ def test_search_no_matches(
     args = _make_search_args(config_file, inline_query)
 
     with (
-        patch("pbi_agent.cli.core.search", return_value=result),
-        patch("pbi_agent.cli.TelemetryRecorder"),
+        patch("workitem_agent.cli.core.search", return_value=result),
+        patch("workitem_agent.cli.TelemetryRecorder"),
     ):
         rc = _cmd_search(args)
 
@@ -1077,7 +1080,7 @@ def test_search_mutually_exclusive_dry_run(
     inline_query = tmp_path / "login 500"
     args = _make_search_args(config_file, inline_query, dry_run=True)
 
-    with patch("pbi_agent.cli.core.search") as mock_search:
+    with patch("workitem_agent.cli.core.search") as mock_search:
         rc = _cmd_search(args)
 
     assert rc == 1

@@ -5,10 +5,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent import extractor
-from pbi_agent.errors import IncompleteExtractionError, LLMError
-from pbi_agent.extractor import _data_from_tool_response, _parse_response, _tags_note
-from pbi_agent.prompts import load_prompt
+from workitem_agent.engine import extractor
+from workitem_agent.engine.extractor import _data_from_tool_response, _parse_response, _tags_note
+from workitem_agent.errors import IncompleteExtractionError, LLMError
+from workitem_agent.prompts import load_prompt
 
 
 class _Block:

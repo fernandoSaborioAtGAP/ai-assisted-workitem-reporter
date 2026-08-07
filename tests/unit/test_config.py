@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from pbi_agent.config import load_config
-from pbi_agent.errors import ConfigError
+from workitem_agent.config import load_config
+from workitem_agent.errors import ConfigError
 
 _MINIMAL_TOML = """\
 [azure_devops]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pbi_agent.ado.wiql import build_keyword_query
+from workitem_agent.ado.wiql import build_keyword_query
 
 
 def test_build_with_keywords() -> None:

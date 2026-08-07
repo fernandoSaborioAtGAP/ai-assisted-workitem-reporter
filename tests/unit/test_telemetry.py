@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pbi_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
+from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 
 
 def test_record_writes_jsonl(tmp_path: Path) -> None:

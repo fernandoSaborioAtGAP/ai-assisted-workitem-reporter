@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pbi_agent.input_parser import (
+from workitem_agent.input_parser import (
     ParsedInput,
     _classify_file,
     _format_as_code_block,

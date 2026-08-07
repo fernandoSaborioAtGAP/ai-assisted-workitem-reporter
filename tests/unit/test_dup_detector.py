@@ -6,9 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pbi_agent.ado.wiql import extract_keywords
-from pbi_agent.dup_detector import _cosine, _item_text, find_duplicates
-from pbi_agent.models import (
+from tests.conftest import make_draft
+from workitem_agent.ado.wiql import extract_keywords
+from workitem_agent.engine.dup_detector import _cosine, _item_text, find_duplicates
+from workitem_agent.models import (
     Draft,
     DuplicateDetectionConfig,
 )
@@ -104,8 +105,7 @@ def _make_draft(**kw: object) -> Draft:
         "area_path": "TestProject\\MyArea",
         "iteration_path": "TestProject",
     }
-    defaults.update(kw)
-    return Draft(**defaults)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **kw})
 
 
 def _make_config(**kw: object) -> DuplicateDetectionConfig:
@@ -140,7 +140,7 @@ def test_find_duplicates_no_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
     embedding = MagicMock()
     recorder = MagicMock()
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch([], [])):
+    with patch("workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch([], [])):
         result = find_duplicates(
             _make_draft(),
             client=client,
@@ -170,7 +170,9 @@ def test_find_duplicates_buckets_weak(monkeypatch: pytest.MonkeyPatch) -> None:
     embedding.embed.return_value = [draft_vec, cand_vec]
     embedding.model = "test-model"
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [101])):
+    with patch(
+        "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [101])
+    ):
         result = find_duplicates(
             _make_draft(),
             client=client,
@@ -199,7 +201,9 @@ def test_find_duplicates_buckets_strong(monkeypatch: pytest.MonkeyPatch) -> None
     embedding.embed.return_value = [identical_vec, identical_vec]
     embedding.model = "test-model"
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [202])):
+    with patch(
+        "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [202])
+    ):
         result = find_duplicates(
             _make_draft(),
             client=client,
@@ -234,7 +238,9 @@ def test_find_duplicates_self_match_excluded(monkeypatch: pytest.MonkeyPatch) ->
     embedding.embed.return_value = [identical_vec, identical_vec]
     embedding.model = "test-model"
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [303])):
+    with patch(
+        "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [303])
+    ):
         result = find_duplicates(
             draft,
             client=client,
@@ -260,7 +266,9 @@ def test_find_duplicates_below_threshold_ignored(monkeypatch: pytest.MonkeyPatch
     embedding.embed.return_value = [[1.0, 0.0], [0.0, 1.0]]  # orthogonal → sim = 0.0
     embedding.model = "test-model"
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [404])):
+    with patch(
+        "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [404])
+    ):
         result = find_duplicates(
             _make_draft(),
             client=client,
@@ -293,7 +301,9 @@ def test_find_duplicates_sorted_descending(monkeypatch: pytest.MonkeyPatch) -> N
     embedding.embed.return_value = [draft_vec, low_vec, high_vec]
     embedding.model = "test-model"
 
-    with patch("pbi_agent.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [1, 2])):
+    with patch(
+        "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [1, 2])
+    ):
         result = find_duplicates(
             _make_draft(),
             client=client,

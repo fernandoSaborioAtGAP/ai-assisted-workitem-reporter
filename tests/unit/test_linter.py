@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from pbi_agent.linter import lint
-from pbi_agent.models import Draft
+from tests.conftest import make_draft
+from workitem_agent.engine.linter import lint
+from workitem_agent.models import Draft
 
 
 def _make_draft(**overrides: object) -> Draft:
-    base: dict[str, object] = {
+    defaults: dict[str, object] = {
         "title": "[Elekta-Mosaiq] [Zero Stubs] Login page crashes on empty password",
         "description": (
             "<p>The login page crashes when submitting an empty password field. "
@@ -21,8 +22,7 @@ def _make_draft(**overrides: object) -> Draft:
         "iteration_path": "TestProject",
         "tags": ["login", "auth"],
     }
-    base.update(overrides)
-    return Draft(**base)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **overrides})
 
 
 # ── Clean draft passes ────────────────────────────────────────────────────────

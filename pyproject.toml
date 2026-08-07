@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pbi-agent"
-version = "0.1.70"
+name = "workitem-agent"
+version = "0.2.1"
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=1.0",
@@ -32,8 +32,11 @@ dev = [
 ]
 
 [project.scripts]
-pbi-report = "pbi_agent.cli:main"
-pbi-agent-mcp = "pbi_agent.mcp_server:main"
+workitem-report = "workitem_agent.cli:main"
+workitem-agent-mcp = "workitem_agent.mcp_server:main"
+# Deprecated aliases kept so existing invocations keep working after the rename.
+pbi-report = "workitem_agent.cli:main"
+pbi-agent-mcp = "workitem_agent.mcp_server:main"
 
 [tool.ruff]
 line-length = 100

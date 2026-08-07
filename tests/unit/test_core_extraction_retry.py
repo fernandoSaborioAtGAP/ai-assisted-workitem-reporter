@@ -10,45 +10,35 @@ from unittest.mock import patch
 
 import pytest
 
-from pbi_agent import core
-from pbi_agent.errors import IncompleteExtractionError, LLMError
-from pbi_agent.models import (
+from tests.conftest import make_config, make_draft
+from workitem_agent import core
+from workitem_agent.errors import IncompleteExtractionError, LLMError
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     Draft,
-    DuplicateDetectionConfig,
-    EmbeddingConfig,
     FieldError,
     LinterResult,
-    LlmConfig,
-    RetryConfig,
-    TelemetryConfig,
-    TitleConfig,
     ValidationResult,
 )
-from pbi_agent.telemetry import TelemetryRecorder
+from workitem_agent.telemetry import TelemetryRecorder
 
 PROJECT = "TestProject"
 
 
 def _make_config(max_attempts: int = 2) -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(
-            org_url="https://dev.azure.com/testorg", project=PROJECT, pat_env_var="ADO_PAT"
-        ),
-        defaults=DefaultsConfig(area_path=f"{PROJECT}\\MyArea", iteration_path=PROJECT),
-        title=TitleConfig(prepend="[Prepend]", require_subtype_tag=False),
-        duplicate_detection=DuplicateDetectionConfig(),
-        embedding=EmbeddingConfig(),
-        llm=LlmConfig(extractor_model="claude-sonnet-4-6", api_key_env_var="ANTHROPIC_API_KEY"),
-        retry=RetryConfig(extraction_max_attempts=max_attempts),
-        telemetry=TelemetryConfig(enabled=False),
+    return make_config(
+        org_url="https://dev.azure.com/testorg",
+        project=PROJECT,
+        prepend="[Prepend]",
+        require_subtype_tag=False,
+        extractor_model="claude-sonnet-4-6",
+        api_key_env_var="ANTHROPIC_API_KEY",
+        extraction_max_attempts=max_attempts,
     )
 
 
 def _make_draft() -> Draft:
-    return Draft(
+    return make_draft(
         title="Recovered title",
         description="<p>A perfectly adequate description of the problem.</p>",
         acceptance_criteria=["The feature works correctly in all the expected cases"],

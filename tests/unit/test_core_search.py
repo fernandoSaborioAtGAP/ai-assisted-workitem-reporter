@@ -6,26 +6,21 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.dup_detector import DupResult
-from pbi_agent.models import (
+from tests.conftest import make_config
+from workitem_agent.engine.dup_detector import DupResult
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     SearchCandidate,
 )
 
 
 def _make_config() -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(
-            org_url="https://dev.azure.com/org",
-            project="Proj",
-            pat_env_var="ADO_PAT",
-        ),
-        defaults=DefaultsConfig(
-            area_path="Proj\\Area",
-            iteration_path="Proj",
-        ),
+    return make_config(
+        org_url="https://dev.azure.com/org",
+        project="Proj",
+        area_path="Proj\\Area",
+        iteration_path="Proj",
+        telemetry_enabled=True,
     )
 
 
@@ -46,11 +41,11 @@ def test_search_overrides_weak_threshold_to_search_floor(monkeypatch: pytest.Mon
         return DupResult()
 
     with (
-        patch("pbi_agent.core.find_duplicates", side_effect=fake_find_dups),
-        patch("pbi_agent.core.AdoClient"),
-        patch("pbi_agent.core.make_embedding_provider"),
+        patch("workitem_agent.core.find_duplicates", side_effect=fake_find_dups),
+        patch("workitem_agent.core.AdoClient"),
+        patch("workitem_agent.core.make_embedding_provider"),
     ):
-        from pbi_agent.core import _SEARCH_MIN_SIMILARITY, search
+        from workitem_agent.core import _SEARCH_MIN_SIMILARITY, search
 
         search("patient list not loading", config=cfg, recorder=recorder)
 
@@ -80,11 +75,11 @@ def test_search_returns_candidates_below_old_threshold(monkeypatch: pytest.Monke
     dup_result = DupResult(weak_matches=[candidate], strong_matches=[])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_result),
-        patch("pbi_agent.core.AdoClient"),
-        patch("pbi_agent.core.make_embedding_provider"),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_result),
+        patch("workitem_agent.core.AdoClient"),
+        patch("workitem_agent.core.make_embedding_provider"),
     ):
-        from pbi_agent.core import search
+        from workitem_agent.core import search
 
         result = search("Patient list does not load after login", config=cfg, recorder=recorder)
 
@@ -108,11 +103,11 @@ def test_search_excludes_wiql_noise_below_floor(monkeypatch: pytest.MonkeyPatch)
     dup_result = DupResult(weak_matches=[], strong_matches=[])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_result),
-        patch("pbi_agent.core.AdoClient"),
-        patch("pbi_agent.core.make_embedding_provider"),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_result),
+        patch("workitem_agent.core.AdoClient"),
+        patch("workitem_agent.core.make_embedding_provider"),
     ):
-        from pbi_agent.core import search
+        from workitem_agent.core import search
 
         result = search("patient list loading bug", config=cfg, recorder=recorder)
 

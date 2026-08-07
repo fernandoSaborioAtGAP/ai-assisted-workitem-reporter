@@ -6,8 +6,8 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.ado.client import AdoClient
-from pbi_agent.errors import (
+from workitem_agent.ado.client import AdoClient
+from workitem_agent.errors import (
     AdoAuthError,
     AdoNotFoundError,
     AdoRateLimitError,
@@ -70,7 +70,7 @@ async def test_not_found_404() -> None:
 @pytest.mark.asyncio
 async def test_retry_429_eventually_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """After MAX_RETRIES_429 retries all returning 429, raises AdoRateLimitError."""
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     async def _noop_sleep(_: float) -> None:
         pass
@@ -88,7 +88,7 @@ async def test_retry_429_eventually_raises(monkeypatch: pytest.MonkeyPatch) -> N
 @respx.mock
 @pytest.mark.asyncio
 async def test_retry_429_succeeds_on_second_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     async def _noop_sleep(_: float) -> None:
         pass
@@ -108,7 +108,7 @@ async def test_retry_429_succeeds_on_second_attempt(monkeypatch: pytest.MonkeyPa
 @respx.mock
 @pytest.mark.asyncio
 async def test_retry_5xx_eventually_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     async def _noop_sleep(_: float) -> None:
         pass

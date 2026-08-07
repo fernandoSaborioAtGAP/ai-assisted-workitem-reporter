@@ -1,0 +1,464 @@
+"""Core library functions: draft(), submit(), search()."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+from workitem_agent.ado.attachments import upload_attachment
+from workitem_agent.ado.client import AdoClient
+from workitem_agent.ado.workitems import append_to_discussion, create_pbi, fetch_work_items
+from workitem_agent.embeddings import make_embedding_provider
+from workitem_agent.engine import extractor as _ext
+from workitem_agent.engine import linter as _lint
+from workitem_agent.engine import validator as _val
+from workitem_agent.engine.dup_detector import find_duplicates
+from workitem_agent.engine.novelty_judge import judge_novelty
+from workitem_agent.errors import IncompleteExtractionError, LLMError
+from workitem_agent.input_parser import _IMAGE_EXTS
+from workitem_agent.models import (
+    AgentConfig,
+    Draft,
+    DraftResponse,
+    FieldError,
+    LinterFinding,
+    MissingField,
+    SearchResponse,
+    SubmitResponseAppended,
+    SubmitResponseCreated,
+    SubmitResponseNoAction,
+    WeakMatch,
+)
+from workitem_agent.relations import coerce_relations
+from workitem_agent.telemetry import TelemetryRecorder
+
+logger = logging.getLogger(__name__)
+
+
+def _apply_attachments(
+    draft_obj: Draft,
+    image_attachments: list[tuple[str, str]],
+    all_attachment_urls: list[str],
+) -> None:
+    """Append <img> tags to description and set attachment URLs on the draft.
+
+    Called after extraction so image embedding is guaranteed regardless of
+    what the LLM produced. Mutates draft_obj in place.
+    """
+    if image_attachments:
+        img_html = "\n" + "\n".join(
+            f'<img src="{url}" alt="{name}" />' for name, url in image_attachments
+        )
+        draft_obj.description += img_html
+    draft_obj.attachments = list(all_attachment_urls)
+
+
+def _format_findings_for_feedback(
+    linter_findings: list[LinterFinding],
+    validator_errors: list[FieldError],
+) -> str:
+    """Format linter findings + validator errors into a numbered list for the retry prompt."""
+    lines: list[str] = []
+    for i, f in enumerate(linter_findings, 1):
+        lines.append(f"{i}. [field: {f.field}] Rule: {f.rule} — snippet: {f.snippet!r}")
+    offset = len(linter_findings)
+    for i, e in enumerate(validator_errors, offset + 1):
+        lines.append(f"{i}. [field: {e.field}] Validation error: {e.message}")
+    return "\n".join(lines)
+
+
+def _format_extraction_error_feedback(exc: IncompleteExtractionError) -> str:
+    """Build retry-prompt feedback when the previous extraction was incomplete."""
+    missing_str = ", ".join(sorted(exc.missing)) or "(none)"
+    note = (
+        "Your previous response was cut off before all fields were produced."
+        if exc.truncated
+        else "Your previous response omitted required fields."
+    )
+    return (
+        f"{note} Missing: {missing_str}. Return ALL of: title, description, "
+        "acceptance_criteria, tags. Keep the description focused and concise so the "
+        "complete JSON fits within the response limit."
+    )
+
+
+def draft(
+    text_content: list[str],
+    *,
+    attachment_paths: list[Path] | None = None,
+    config: AgentConfig,
+    recorder: TelemetryRecorder,
+    overrides: dict[str, object] | None = None,
+) -> DraftResponse:
+    """Extract fields from input, lint, validate, and return a DraftResponse.
+
+    Uploads attachment_paths before the retry loop (once only) and injects
+    URLs into text_content. Runs up to config.retry.extraction_max_attempts
+    total extraction attempts, shared across linter and validator failures.
+    See DESIGN §7, §10.7.
+    """
+    api_key = os.environ[config.llm.api_key_env_var]
+    max_attempts = config.retry.extraction_max_attempts
+
+    # ── Resolve effective relations (per-invocation override) ────────────────
+    # A caller (CLI --relations flag, MCP `overrides` arg) may replace the
+    # configured relations for this run. `is not None` — not truthiness — so an
+    # explicit empty list clears all links rather than falling back to config.
+    if overrides is not None and overrides.get("relations") is not None:
+        effective_relations = coerce_relations(overrides["relations"])
+    else:
+        effective_relations = list(config.defaults.relations)
+
+    # ── Upload attachments (once, before the retry loop) ─────────────────────
+    # image_attachments: (filename, url) pairs for images that uploaded OK.
+    # all_attachment_urls: every successfully uploaded URL (images + binary).
+    # These are applied to draft_obj after extraction (not via the LLM) so the
+    # <img> tags are guaranteed present regardless of LLM output.
+    image_attachments: list[tuple[str, str]] = []
+    all_attachment_urls: list[str] = []
+    if attachment_paths:
+        pat = os.environ[config.azure_devops.pat_env_var]
+        ado_client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+        for file_path in attachment_paths:
+            ts_att = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            try:
+                url = asyncio.run(upload_attachment(ado_client, file_path))
+                all_attachment_urls.append(url)
+                if file_path.suffix.lower() in _IMAGE_EXTS:
+                    image_attachments.append((file_path.name, url))
+                    # Inject a plain-text note so the LLM knows an image exists.
+                    # The actual <img> tag is appended to the description in Python
+                    # after extraction — not left to the LLM to produce.
+                    text_content = [*text_content, f"[Image attached: {file_path.name}]"]
+                else:
+                    text_content = [*text_content, f"[Attachment: {file_path.name}]({url})"]
+                recorder.record(
+                    "attachment_upload",
+                    outcome="ok",
+                    ts_start=ts_att,
+                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+                )
+            except Exception as exc:
+                text_content = [*text_content, f"[attachment upload failed: {file_path.name}]"]
+                recorder.record(
+                    "attachment_upload",
+                    outcome="failed",
+                    ts_start=ts_att,
+                    ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+                    error_class=type(exc).__name__,
+                )
+
+    last_linter_findings: list[LinterFinding] = []
+    last_val_errors: list[FieldError] = []
+    last_extraction_error: IncompleteExtractionError | None = None
+
+    for attempt in range(1, max_attempts + 1):
+        # ── Extract ───────────────────────────────────────────────────────────
+        ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+        try:
+            if attempt == 1:
+                draft_obj, tok_in, tok_out = _ext.extract(
+                    text_content,
+                    llm_model=config.llm.extractor_model,
+                    api_key=api_key,
+                    area_path=config.defaults.area_path,
+                    iteration_path=config.defaults.iteration_path,
+                    relations=effective_relations,
+                    require_subtype_tag=config.title.require_subtype_tag,
+                    infer_tags=config.extraction.infer_tags,
+                    max_tokens=config.llm.extractor_max_tokens,
+                )
+            else:
+                if last_extraction_error is not None:
+                    feedback = _format_extraction_error_feedback(last_extraction_error)
+                else:
+                    feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
+                draft_obj, tok_in, tok_out = _ext.extract_with_feedback(
+                    text_content,
+                    feedback,
+                    llm_model=config.llm.extractor_model,
+                    api_key=api_key,
+                    area_path=config.defaults.area_path,
+                    iteration_path=config.defaults.iteration_path,
+                    relations=effective_relations,
+                    require_subtype_tag=config.title.require_subtype_tag,
+                    infer_tags=config.extraction.infer_tags,
+                    max_tokens=config.llm.extractor_max_tokens,
+                )
+            # Extraction succeeded — clear any prior incomplete-extraction state so
+            # a subsequent lint/validator retry uses the right feedback.
+            last_extraction_error = None
+            # Apply title prepend before linting so linter sees the final title
+            draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="ok",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                llm_model=config.llm.extractor_model,
+                tokens_in=tok_in,
+                tokens_out=tok_out,
+            )
+        except IncompleteExtractionError as exc:
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="failed",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                error_class=type(exc).__name__,
+            )
+            # Recoverable model-output problem (often a truncated reply). Retry
+            # within the budget; only after it's exhausted surface needs_info so
+            # the caller (CLI/MCP) can ask the user for a hand. See DESIGN §7.4.
+            last_extraction_error = exc
+            last_linter_findings = []
+            last_val_errors = []
+            if attempt < max_attempts:
+                continue
+            cut_off = " (the model's reply was cut off)" if exc.truncated else ""
+            missing_str = ", ".join(sorted(exc.missing))
+            return DraftResponse(
+                status="needs_info",
+                draft=None,
+                missing=[
+                    MissingField(
+                        field="input",
+                        reason=str(exc),
+                        prompt=(
+                            f"Automatic extraction couldn't complete this PBI{cut_off}. "
+                            f"It still needs: {missing_str}. Paste a short summary or the key "
+                            "details to help it, then press Enter — or Ctrl-C to cancel."
+                        ),
+                    )
+                ],
+            )
+        except LLMError as exc:
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            recorder.record(
+                "extract",
+                outcome="failed",
+                attempt=attempt,
+                ts_start=ts_start,
+                ts_end=ts_end,
+                error_class=type(exc).__name__,
+            )
+            raise
+
+        # ── Lint ──────────────────────────────────────────────────────────────
+        lint_ts = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+        lint_result = _lint.lint(draft_obj)
+        recorder.record(
+            "lint",
+            outcome="ok" if lint_result.ok else "retry",
+            attempt=attempt,
+            ts_start=lint_ts,
+            ts_end=datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
+        )
+
+        if not lint_result.ok:
+            last_linter_findings = lint_result.findings
+            last_val_errors = []
+            if attempt < max_attempts:
+                continue
+            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+            return DraftResponse(
+                status="needs_info",
+                draft=draft_obj,
+                missing=[
+                    MissingField(
+                        field=f.field,
+                        reason=f"Linter rule violated: {f.rule}",
+                        prompt=(
+                            f"The extracted {f.field} has a quality problem ({f.rule}). "
+                            "Please clarify or rephrase the input."
+                        ),
+                    )
+                    for f in lint_result.findings
+                ],
+            )
+
+        # ── Validate ──────────────────────────────────────────────────────────
+        val_result = _val.validate(
+            draft_obj,
+            config=config,
+            api_key=api_key,
+            attempt=attempt,
+            recorder=recorder,
+        )
+
+        if not val_result.ok:
+            last_linter_findings = []
+            last_val_errors = val_result.errors
+            if attempt < max_attempts:
+                continue
+            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+            return DraftResponse(
+                status="needs_info",
+                draft=draft_obj,
+                missing=[
+                    MissingField(
+                        field=e.field,
+                        reason=e.message,
+                        prompt=e.suggestion or f"Please provide a valid {e.field}.",
+                    )
+                    for e in val_result.errors
+                ],
+                warnings=val_result.warnings,
+            )
+
+        # ── All checks passed ─────────────────────────────────────────────────
+        _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+        return DraftResponse(status="ready", draft=draft_obj, warnings=val_result.warnings)
+
+    # Should never reach here, but satisfies the type checker
+    raise RuntimeError("Unreachable: retry loop exited without returning")
+
+
+def submit(
+    draft_obj: Draft,
+    *,
+    config: AgentConfig,
+    recorder: TelemetryRecorder,
+) -> SubmitResponseCreated | SubmitResponseAppended | SubmitResponseNoAction:
+    """Create a PBI in ADO with duplicate detection and novelty judgment.
+
+    Weak matches are surfaced in SubmitResponseCreated.weak_matches. Strong
+    matches route through the novelty judge: append, no-action, or create on
+    judge failure (DESIGN §9.3, §12).
+    """
+    pat = os.environ[config.azure_devops.pat_env_var]
+    client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+
+    embedding = make_embedding_provider(config.embedding)
+    dup_result = find_duplicates(
+        draft_obj,
+        client=client,
+        embedding=embedding,
+        config=config.duplicate_detection,
+        area_path=config.defaults.area_path,
+        org_url=config.azure_devops.org_url,
+        project=config.azure_devops.project,
+        recorder=recorder,
+    )
+
+    if dup_result.strong_matches:
+        top = dup_result.strong_matches[0]
+        try:
+            existing_items = asyncio.run(fetch_work_items(client, [top.id]))
+            existing_pbi: dict[str, object] = existing_items[0] if existing_items else {}
+            new_report: dict[str, object] = {
+                "title": draft_obj.title,
+                "description": draft_obj.description,
+            }
+            api_key = os.environ[config.llm.api_key_env_var]
+
+            ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+            adds_new_info, summary = judge_novelty(
+                existing_pbi,
+                new_report,
+                llm_model=config.llm.novelty_judge_model,
+                api_key=api_key,
+                recorder=recorder,
+            )
+            ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+
+            if adds_new_info and summary:
+                asyncio.run(append_to_discussion(client, top.id, summary))
+                recorder.record(
+                    "append", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200
+                )
+                return SubmitResponseAppended(
+                    status="duplicate_appended",
+                    pbi_id=top.id,
+                    url=top.url,
+                    similarity=top.similarity,
+                    comment_added=summary,
+                )
+            else:
+                recorder.record("no_action", outcome="ok", ts_start=ts_start, ts_end=ts_end)
+                return SubmitResponseNoAction(
+                    status="duplicate_no_new_info",
+                    pbi_id=top.id,
+                    url=top.url,
+                    similarity=top.similarity,
+                    reason="Existing PBI already covers the new report.",
+                )
+        except LLMError as exc:
+            logger.warning("Novelty judge failed (%s); falling through to create new PBI.", exc)
+            # Fall through to create below (DESIGN §12 graceful degradation)
+
+    ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+    result = asyncio.run(create_pbi(client, draft_obj))
+    ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
+    pbi_id = int(str(result["id"]))
+    url = f"{config.azure_devops.org_url}/{config.azure_devops.project}/_workitems/edit/{pbi_id}"
+    recorder.record("create", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200)
+
+    weak_matches = [
+        WeakMatch(id=c.id, title=c.title, similarity=c.similarity, url=c.url)
+        for c in dup_result.weak_matches
+    ]
+    return SubmitResponseCreated(
+        status="created",
+        pbi_id=pbi_id,
+        url=url,
+        title=draft_obj.title,
+        weak_matches=weak_matches,
+    )
+
+
+# Floor similarity for standalone pbi_search.  Below this score the candidate is
+# a WIQL keyword-coincidence (e.g. "patient" inside "SetPatientBarheight"), not a
+# real semantic match.  0.3 sits between observed noise (0.18) and the weakest
+# legitimate hit (0.62) seen in testing.
+_SEARCH_MIN_SIMILARITY = 0.3
+
+
+def search(
+    query: str,
+    *,
+    config: AgentConfig,
+    recorder: TelemetryRecorder,
+    scope: str | None = None,
+) -> SearchResponse:
+    """Standalone duplicate search without creating a PBI."""
+    pat = os.environ[config.azure_devops.pat_env_var]
+    client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
+    embedding = make_embedding_provider(config.embedding)
+
+    area_path = scope or config.defaults.area_path
+    probe_draft = Draft(
+        title=query,
+        description="",
+        area_path=area_path,
+        iteration_path=config.defaults.iteration_path,
+    )
+
+    # For standalone search, use _SEARCH_MIN_SIMILARITY (0.3) instead of the
+    # 0.65 dup-detection threshold: captures borderline semantic matches while
+    # filtering pure WIQL keyword-coincidence noise.
+    search_dup_config = config.duplicate_detection.model_copy(
+        update={"weak_match_threshold": _SEARCH_MIN_SIMILARITY}
+    )
+
+    dup_result = find_duplicates(
+        probe_draft,
+        client=client,
+        embedding=embedding,
+        config=search_dup_config,
+        area_path=area_path,
+        org_url=config.azure_devops.org_url,
+        project=config.azure_devops.project,
+        recorder=recorder,
+    )
+
+    candidates = [*dup_result.strong_matches, *dup_result.weak_matches]
+    candidates.sort(key=lambda c: -c.similarity)
+    return SearchResponse(query=query, candidates=candidates)

@@ -8,20 +8,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.errors import LLMError
-from pbi_agent.models import (
+from tests.conftest import make_config, make_draft
+from workitem_agent.engine.validator import _has_plain_terms_opening, validate
+from workitem_agent.errors import LLMError
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     DescriptionQualityResult,
     Draft,
-    LlmConfig,
-    RetryConfig,
-    TelemetryConfig,
-    TitleConfig,
 )
-from pbi_agent.telemetry import TelemetryRecorder
-from pbi_agent.validator import _has_plain_terms_opening, validate
+from workitem_agent.telemetry import TelemetryRecorder
 
 _DESC_NO_OPENER = (
     "<p>The login page crashes when the user submits an empty password field. "
@@ -38,25 +33,19 @@ def _make_config(
     require_subtype_tag: bool = True,
     prepend: str = "[Elekta-Mosaiq] [Test PBI] [Ignore]",
 ) -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(
-            org_url="https://dev.azure.com/test",
-            project="TestProject",
-            pat_env_var="ADO_PAT",
-        ),
-        defaults=DefaultsConfig(
-            area_path=r"TestProject\MyArea",
-            iteration_path="TestProject",
-        ),
-        title=TitleConfig(prepend=prepend, require_subtype_tag=require_subtype_tag),
-        llm=LlmConfig(description_quality_model="claude-sonnet-4-6"),
-        retry=RetryConfig(extraction_max_attempts=2),
-        telemetry=TelemetryConfig(enabled=False),
+    return make_config(
+        org_url="https://dev.azure.com/test",
+        project="TestProject",
+        area_path=r"TestProject\MyArea",
+        iteration_path="TestProject",
+        prepend=prepend,
+        require_subtype_tag=require_subtype_tag,
+        description_quality_model="claude-sonnet-4-6",
     )
 
 
 def _make_draft(**overrides: object) -> Draft:
-    base: dict[str, object] = {
+    defaults: dict[str, object] = {
         "title": (
             "[Elekta-Mosaiq] [Test PBI] [Ignore] [Zero Stubs] Login page crashes on empty password"
         ),
@@ -69,8 +58,7 @@ def _make_draft(**overrides: object) -> Draft:
         "iteration_path": "TestProject",
         "tags": [],
     }
-    base.update(overrides)
-    return Draft(**base)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **overrides})
 
 
 def _make_recorder(tmp_path: Path) -> TelemetryRecorder:
@@ -102,7 +90,7 @@ def _missing_quality(
 # ── Clean draft passes ────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_clean_draft_passes(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -118,7 +106,7 @@ def test_validate_clean_draft_passes(mock_dq: MagicMock, tmp_path: Path) -> None
 # ── title rules ───────────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_title_too_short(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -131,7 +119,7 @@ def test_validate_title_too_short(mock_dq: MagicMock, tmp_path: Path) -> None:
     assert any(e.field == "title" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_title_too_long(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -144,7 +132,7 @@ def test_validate_title_too_long(mock_dq: MagicMock, tmp_path: Path) -> None:
     assert any(e.field == "title" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_title_missing_subtype_tag(mock_dq: MagicMock, tmp_path: Path) -> None:
     """Title with prepend but no [SubType] tag after it fails when require_subtype_tag=True."""
     mock_dq.return_value = _ok_quality()
@@ -160,7 +148,7 @@ def test_validate_title_missing_subtype_tag(mock_dq: MagicMock, tmp_path: Path) 
     assert any(e.field == "title" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_title_subtype_tag_satisfied(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -177,7 +165,7 @@ def test_validate_title_subtype_tag_satisfied(mock_dq: MagicMock, tmp_path: Path
     assert result.ok, f"Unexpected errors: {result.errors}"
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_title_no_subtype_required_passes(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -192,7 +180,7 @@ def test_validate_title_no_subtype_required_passes(mock_dq: MagicMock, tmp_path:
 # ── description rules ─────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_description_too_short(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -207,7 +195,7 @@ def test_validate_description_too_short(mock_dq: MagicMock, tmp_path: Path) -> N
     mock_dq.assert_not_called()
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_description_quality_missing_aspects_is_error(
     mock_dq: MagicMock, tmp_path: Path
 ) -> None:
@@ -226,7 +214,7 @@ def test_validate_description_quality_missing_aspects_is_error(
     assert desc_errors[0].suggestion == "What should happen instead?"
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_description_quality_llm_error_degrades_gracefully(
     mock_dq: MagicMock, tmp_path: Path
 ) -> None:
@@ -247,7 +235,7 @@ def test_validate_description_quality_llm_error_degrades_gracefully(
 # ── plain-terms opener (DESIGN §7.2) ──────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_plain_terms_missing_is_warning_not_error(mock_dq: MagicMock, tmp_path: Path) -> None:
     """A missing plain-terms opener must never block submission or spend a retry."""
     mock_dq.return_value = _ok_quality()
@@ -262,7 +250,7 @@ def test_plain_terms_missing_is_warning_not_error(mock_dq: MagicMock, tmp_path: 
     assert any(w.field == "description" and "plain" in w.message.lower() for w in result.warnings)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_plain_terms_present_produces_no_warning(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -301,7 +289,7 @@ def test_plain_terms_late_mention_still_warns() -> None:
 # ── acceptance_criteria rules ─────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_empty_acceptance_criteria(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -314,7 +302,7 @@ def test_validate_empty_acceptance_criteria(mock_dq: MagicMock, tmp_path: Path) 
     assert any(e.field == "acceptance_criteria" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_criterion_too_few_words(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -327,7 +315,7 @@ def test_validate_criterion_too_few_words(mock_dq: MagicMock, tmp_path: Path) ->
     assert any(e.field == "acceptance_criteria" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_criterion_exactly_five_words_passes(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -342,7 +330,7 @@ def test_validate_criterion_exactly_five_words_passes(mock_dq: MagicMock, tmp_pa
 # ── tags rules ────────────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_tag_too_long_is_warning(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -356,7 +344,7 @@ def test_validate_tag_too_long_is_warning(mock_dq: MagicMock, tmp_path: Path) ->
     assert any(w.field == "tags" for w in result.warnings)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_tag_invalid_chars_is_warning(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -369,7 +357,7 @@ def test_validate_tag_invalid_chars_is_warning(mock_dq: MagicMock, tmp_path: Pat
     assert any(w.field == "tags" for w in result.warnings)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_valid_tags_pass(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
@@ -385,7 +373,7 @@ def test_validate_valid_tags_pass(mock_dq: MagicMock, tmp_path: Path) -> None:
 # ── telemetry written ─────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_writes_validate_telemetry(mock_dq: MagicMock, tmp_path: Path) -> None:
     import json
 

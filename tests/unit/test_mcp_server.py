@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pbi_agent.models import (
+from tests.conftest import make_draft
+from workitem_agent.models import (
     Draft,
     DraftResponse,
     MissingField,
@@ -26,16 +27,17 @@ def _mock_ctx():
     config = MagicMock()
     recorder = MagicMock()
     with (
-        patch("pbi_agent.mcp_server.load_config", return_value=config),
-        patch("pbi_agent.mcp_server.TelemetryRecorder", return_value=recorder),
+        patch("workitem_agent.mcp_server.load_config", return_value=config),
+        patch("workitem_agent.mcp_server.TelemetryRecorder", return_value=recorder),
     ):
         yield
 
 
 def _sample_draft() -> Draft:
-    return Draft(
+    return make_draft(
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
         description="App crashes after 30s idle on login screen.",
+        acceptance_criteria=[],
         area_path="Elekta-Mosaiq",
         iteration_path="Elekta-Mosaiq\\Sprint 1",
     )
@@ -45,10 +47,10 @@ def _sample_draft() -> Draft:
 
 
 async def test_pbi_draft_returns_ready_shape():
-    from pbi_agent.mcp_server import pbi_draft
+    from workitem_agent.mcp_server import pbi_draft
 
     response = DraftResponse(status="ready", draft=_sample_draft())
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_draft", return_value=response):
         result = await pbi_draft("Login crashes after 30s idle")
 
     assert result["status"] == "ready"
@@ -58,7 +60,7 @@ async def test_pbi_draft_returns_ready_shape():
 
 
 async def test_pbi_draft_returns_needs_info_shape():
-    from pbi_agent.mcp_server import pbi_draft
+    from workitem_agent.mcp_server import pbi_draft
 
     response = DraftResponse(
         status="needs_info",
@@ -70,7 +72,7 @@ async def test_pbi_draft_returns_needs_info_shape():
             )
         ],
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_draft", return_value=response):
         result = await pbi_draft("Something crashed")
 
     assert result["status"] == "needs_info"
@@ -80,10 +82,13 @@ async def test_pbi_draft_returns_needs_info_shape():
 
 
 async def test_pbi_draft_passes_attachments_and_overrides():
-    from pbi_agent.mcp_server import pbi_draft
+    from workitem_agent.mcp_server import pbi_draft
 
     response = DraftResponse(status="ready", draft=_sample_draft())
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_draft", return_value=response) as mock_draft:
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
         await pbi_draft("text", attachments=["a.png"], overrides={"tags": ["Sprint 3"]})
 
     call_kwargs = mock_draft.call_args
@@ -97,7 +102,7 @@ async def test_pbi_draft_passes_attachments_and_overrides():
 
 
 async def test_pbi_submit_created_shape():
-    from pbi_agent.mcp_server import pbi_submit
+    from workitem_agent.mcp_server import pbi_submit
 
     response = SubmitResponseCreated(
         status="created",
@@ -105,7 +110,7 @@ async def test_pbi_submit_created_shape():
         url="https://dev.azure.com/org/proj/_workitems/edit/791987",
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_submit", return_value=response):
         result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "created"
@@ -115,7 +120,7 @@ async def test_pbi_submit_created_shape():
 
 
 async def test_pbi_submit_appended_shape():
-    from pbi_agent.mcp_server import pbi_submit
+    from workitem_agent.mcp_server import pbi_submit
 
     response = SubmitResponseAppended(
         status="duplicate_appended",
@@ -124,7 +129,7 @@ async def test_pbi_submit_appended_shape():
         similarity=0.91,
         comment_added="New occurrence: also crashes on network timeout",
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_submit", return_value=response):
         result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "duplicate_appended"
@@ -134,7 +139,7 @@ async def test_pbi_submit_appended_shape():
 
 
 async def test_pbi_submit_no_action_shape():
-    from pbi_agent.mcp_server import pbi_submit
+    from workitem_agent.mcp_server import pbi_submit
 
     response = SubmitResponseNoAction(
         status="duplicate_no_new_info",
@@ -143,7 +148,7 @@ async def test_pbi_submit_no_action_shape():
         similarity=0.93,
         reason="All information already documented in the existing PBI.",
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_submit", return_value=response):
         result = await pbi_submit(_sample_draft().model_dump())
 
     assert result["status"] == "duplicate_no_new_info"
@@ -153,7 +158,7 @@ async def test_pbi_submit_no_action_shape():
 
 async def test_pbi_submit_accepts_draft_response_dict():
     """pbi_submit must accept the full DraftResponse dict that pbi_draft returns."""
-    from pbi_agent.mcp_server import pbi_submit
+    from workitem_agent.mcp_server import pbi_submit
 
     draft_response_dict = DraftResponse(
         status="ready",
@@ -166,7 +171,7 @@ async def test_pbi_submit_accepts_draft_response_dict():
         url="https://dev.azure.com/org/proj/_workitems/edit/791987",
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_submit", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_submit", return_value=response):
         result = await pbi_submit(draft_response_dict)
 
     assert result["status"] == "created"
@@ -177,7 +182,7 @@ async def test_pbi_submit_accepts_draft_response_dict():
 
 
 async def test_pbi_search_returns_search_response_shape():
-    from pbi_agent.mcp_server import pbi_search
+    from workitem_agent.mcp_server import pbi_search
 
     response = SearchResponse(
         query="login crash timeout",
@@ -196,7 +201,7 @@ async def test_pbi_search_returns_search_response_shape():
             ),
         ],
     )
-    with _mock_ctx(), patch("pbi_agent.mcp_server.core_search", return_value=response):
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_search", return_value=response):
         result = await pbi_search("login crash timeout")
 
     assert result["query"] == "login crash timeout"
@@ -206,12 +211,12 @@ async def test_pbi_search_returns_search_response_shape():
 
 
 async def test_pbi_search_passes_scope():
-    from pbi_agent.mcp_server import pbi_search
+    from workitem_agent.mcp_server import pbi_search
 
     response = SearchResponse(query="q", candidates=[])
     with (
         _mock_ctx(),
-        patch("pbi_agent.mcp_server.core_search", return_value=response) as mock_search,
+        patch("workitem_agent.mcp_server.core_search", return_value=response) as mock_search,
     ):
         await pbi_search("q", scope="project")
 
@@ -222,7 +227,7 @@ async def test_pbi_search_passes_scope():
 
 
 def test_main_http_exits_if_token_env_var_unset(monkeypatch):
-    from pbi_agent.mcp_server import main
+    from workitem_agent.mcp_server import main
 
     monkeypatch.setattr(sys, "argv", ["pbi-agent-mcp", "--transport", "http", "--port", "3001"])
     monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
@@ -232,7 +237,7 @@ def test_main_http_exits_if_token_env_var_unset(monkeypatch):
 
 
 def test_main_http_exits_if_custom_token_env_var_unset(monkeypatch):
-    from pbi_agent.mcp_server import main
+    from workitem_agent.mcp_server import main
 
     monkeypatch.setattr(
         sys,

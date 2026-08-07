@@ -144,11 +144,8 @@ prepend             = "[Elekta-Mosaiq]"  # always prepended to user-supplied tit
 require_subtype_tag = true               # if true, validator requires a second [Tag] after prepend
 
 [duplicate_detection]
-mode                   = "semantic"   # "semantic" | "lexical" — NOTE: not yet honored; both the
-                                      #   lexical (WIQL) and semantic (embedding) stages always run
 strong_match_threshold = 0.85
 weak_match_threshold   = 0.65
-search_scope           = "area_path"  # "area_path" | "project"
 max_candidates         = 50
 
 [embedding]

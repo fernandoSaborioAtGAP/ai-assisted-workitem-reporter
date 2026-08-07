@@ -1,10 +1,10 @@
-"""Unit tests for the pbi_agent.errors exception hierarchy."""
+"""Unit tests for the workitem_agent.errors exception hierarchy."""
 
 from __future__ import annotations
 
 import json
 
-from pbi_agent.errors import (
+from workitem_agent.errors import (
     AdoApiError,
     AdoAuthError,
     AdoNotFoundError,

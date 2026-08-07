@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 import anthropic
 import pytest
 
-from pbi_agent.errors import LLMError
-from pbi_agent.novelty_judge import _parse_judgment, judge_novelty
-from pbi_agent.telemetry import TelemetryRecorder
+from workitem_agent.engine.novelty_judge import _parse_judgment, judge_novelty
+from workitem_agent.errors import LLMError
+from workitem_agent.telemetry import TelemetryRecorder
 
 
 def _make_recorder() -> TelemetryRecorder:
@@ -86,7 +86,7 @@ def test_parse_judgment_missing_key_raises() -> None:
 # ── judge_novelty ─────────────────────────────────────────────────────────────
 
 
-@patch("pbi_agent.novelty_judge.anthropic.Anthropic")
+@patch("workitem_agent.engine.novelty_judge.anthropic.Anthropic")
 def test_judge_novelty_adds_new_info(mock_anthropic: MagicMock) -> None:
     mock_anthropic.return_value.messages.create.return_value = _mock_response(
         '{"adds_new_info": true, "new_info_summary": "Crash also occurs on the dashboard."}'
@@ -102,7 +102,7 @@ def test_judge_novelty_adds_new_info(mock_anthropic: MagicMock) -> None:
     assert summary == "Crash also occurs on the dashboard."
 
 
-@patch("pbi_agent.novelty_judge.anthropic.Anthropic")
+@patch("workitem_agent.engine.novelty_judge.anthropic.Anthropic")
 def test_judge_novelty_no_new_info(mock_anthropic: MagicMock) -> None:
     mock_anthropic.return_value.messages.create.return_value = _mock_response(
         '{"adds_new_info": false, "new_info_summary": null}'
@@ -118,7 +118,7 @@ def test_judge_novelty_no_new_info(mock_anthropic: MagicMock) -> None:
     assert summary is None
 
 
-@patch("pbi_agent.novelty_judge.anthropic.Anthropic")
+@patch("workitem_agent.engine.novelty_judge.anthropic.Anthropic")
 def test_judge_novelty_api_error_raises_llm_error(mock_anthropic: MagicMock) -> None:
     mock_anthropic.return_value.messages.create.side_effect = anthropic.APIStatusError(
         message="rate limited",
@@ -135,7 +135,7 @@ def test_judge_novelty_api_error_raises_llm_error(mock_anthropic: MagicMock) -> 
         )
 
 
-@patch("pbi_agent.novelty_judge.anthropic.Anthropic")
+@patch("workitem_agent.engine.novelty_judge.anthropic.Anthropic")
 def test_judge_novelty_malformed_json_raises_llm_error(mock_anthropic: MagicMock) -> None:
     mock_anthropic.return_value.messages.create.return_value = _mock_response("not json")
     with pytest.raises(LLMError, match="non-JSON"):
@@ -148,7 +148,7 @@ def test_judge_novelty_malformed_json_raises_llm_error(mock_anthropic: MagicMock
         )
 
 
-@patch("pbi_agent.novelty_judge.anthropic.Anthropic")
+@patch("workitem_agent.engine.novelty_judge.anthropic.Anthropic")
 def test_judge_novelty_empty_existing_pbi(mock_anthropic: MagicMock) -> None:
     """judge_novelty handles empty/missing fields dict gracefully."""
     mock_anthropic.return_value.messages.create.return_value = _mock_response(

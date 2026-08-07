@@ -1,10 +1,13 @@
-# PBI Agent — Implementation Plan
+# Work Item Agent — Implementation Plan
 
-**Status**: Draft for implementation
 **Target consumer**: Claude Code
 **Companion document**: `DESIGN.md` (in the same directory)
+**Inherited baseline**: forked from `ai-assisted-pbi-reporter` at `48f28050`, which
+shipped a PBI-only reporter through its own phases 0-9. That build log is not
+reproduced here; consult that repo's history if you need it. The v1 design
+document is archived at `docs/archive/DESIGN-pbi-v1.md`.
 
-This document specifies *how* the PBI Agent is built. Concerns like business logic, conversation protocol, and ADO API contracts live in `DESIGN.md` and are not duplicated here. When this document says "from §X of DESIGN", it means the section to consult for *what* to build; this document covers *how the code is organised, tested, and shipped*.
+This document specifies *how* the Work Item Agent is built. Business logic, conversation protocol, and ADO API contracts live in `DESIGN.md` and are not duplicated here. When this document says "from §X of DESIGN", it means the section to consult for *what* to build; this document covers *how the code is organised, tested, and shipped*.
 
 ---
 
@@ -12,22 +15,21 @@ This document specifies *how* the PBI Agent is built. Concerns like business log
 
 | Phase | Status | Notes |
 |---|---|---|
-| Phase 0 — Skeleton | ✅ Complete | All DoD checks pass |
-| Phase 1 — ADO read-only | ✅ Complete | All DoD checks pass |
-| Phase 2 — Minimal create | ✅ Complete | All DoD checks pass |
-| Phase 3 — Output linter + validation | ✅ Complete | All DoD checks pass |
-| Phase 4 — Freeform dir + attachments | ✅ Complete | All DoD checks pass |
-| Phase 5 — Duplicate detection | ✅ Complete | All DoD checks pass |
-| Phase 6 — Novelty judge + append | ✅ Complete | Core flow done; cloud embeddings (voyage, openai) are stubs — see §14 |
-| Phase 7 — MCP server | ✅ Complete | All DoD checks pass |
-| Phase 8 — Polish | ✅ Complete | All DoD checks pass |
-| Phase 9 — Search flag | ✅ Complete | All DoD checks pass |
+| Phase 0 — Fork, rename, restructure, clean up | 🔄 In progress | Behaviour-preserving |
+| Phase 1 — Type-spec layer | ⬜ Not started | |
+| Phase 2 — Config resolution + `--type` | ⬜ Not started | |
+| Phase 3A — Spec-drive the draft side | ⬜ Not started | |
+| Phase 3B — Spec-drive validate/lint/create/WIQL | ⬜ Not started | **Parity gate** |
+| Phase 4 — Bug | ⬜ Not started | |
+| Phase 5 — Feature | ⬜ Not started | |
+| Phase 6 — Cross-type duplicate awareness | ⬜ Not started | |
+| Phase 7 — Surfaces and docs | ⬜ Not started | |
 
 ---
 
 ## 1. How to use this document
 
-The build is sliced into ten phases, 0–9 (§6). Each phase produces a runnable agent that does *something* end-to-end, so progress is verifiable at every step rather than after weeks of plumbing.
+The build is sliced into the phases in §6. Each phase produces a runnable agent that does *something* end-to-end, so progress is verifiable at every step rather than after weeks of plumbing.
 
 For each phase, work in this order:
 
@@ -38,44 +40,47 @@ For each phase, work in this order:
 5. Update the decision log (§13) if any non-obvious choices were made.
 
 ---
-
 ## 2. Project layout
 
 Standard `src/` layout. Single Python package. Two entry points both delegating to a shared core.
 
 ```
-pbi-agent/
+workitem-agent/
 ├── pyproject.toml
 ├── uv.lock
 ├── README.md
-├── pbi-agent.toml.example
+├── workitem-agent.toml.example
 ├── .env.example
 ├── docs/
 │   ├── DESIGN.md
 │   ├── IMPLEMENTATION.md
 │   ├── BACKLOG.md                  # future enhancement ideas and deferred work
-│   └── adr/                        # future architectural decision records
+│   └── archive/DESIGN-pbi-v1.md    # the superseded PBI-only design
 ├── src/
-│   └── pbi_agent/
+│   └── workitem_agent/
 │       ├── __init__.py
-│       ├── config.py               # TOML loader, precedence chain (DESIGN §4)
-│       ├── models.py               # pydantic schemas: Draft, Relation, FieldError, LinterFinding, etc.
+│       ├── config.py               # TOML loader + resolve_type() (DESIGN §4)
+│       ├── models.py               # pydantic schemas: Draft, Relation, FieldError, config models
 │       ├── relations.py            # work-item link-type aliases → ADO reference names (DESIGN §4.2)
 │       ├── errors.py               # exception hierarchy (§9)
 │       ├── core.py                 # public functions: draft(), submit(), search()
 │       ├── input_parser.py         # freeform dir → text + attachments (DESIGN §5.3)
-│       ├── extractor.py            # LLM-based field extraction
-│       ├── linter.py               # deterministic deny-list (DESIGN §7.1)
-│       ├── validator.py            # field rules (DESIGN §7.2–7.4)
-│       ├── dup_detector.py         # lexical + semantic stages (DESIGN §9.1)
-│       ├── novelty_judge.py        # LLM call deciding new-info (DESIGN §9.3)
 │       ├── telemetry.py            # per-invocation JSONL recorder (DESIGN §11.2)
-│       ├── prompts/                # versioned LLM prompts (DESIGN §3.4)
-│       │   ├── __init__.py         # loader: load_prompt(name) -> str
-│       │   ├── extract.md
-│       │   ├── extract_retry.md    # variant injected with linter/validator feedback
-│       │   ├── description_quality.md
-│       │   └── novelty_judge.md
+│       ├── engine/                 # type-blind pipeline. MUST NOT name a work item type.
+│       │   ├── extractor.py        # builds the Anthropic tool schema from a spec
+│       │   ├── linter.py           # universal deny-list, spec-driven field set (DESIGN §7.1)
+│       │   ├── validator.py        # rule loop + LLM quality judge (DESIGN §7.2–7.4)
+│       │   ├── rules.py            # closed RULE_FNS registry — the rule primitives
+│       │   ├── shapers.py          # closed SHAPERS registry — draft value → ADO field value
+│       │   ├── dup_detector.py     # lexical + semantic stages (DESIGN §9.1)
+│       │   └── novelty_judge.py    # LLM call deciding new-info (DESIGN §9.3)
+│       ├── witypes/                # per-type data + prompts. NO behaviour here.
+│       │   ├── __init__.py         # registry: available_types(), load_spec(), resolve_prompt()
+│       │   ├── spec.py             # WorkItemTypeSpec, FieldSpec, RuleSpec
+│       │   ├── common/             # shared field specs + shared prompt partials
+│       │   ├── product_backlog_item/
+│       │   ├── bug/
+│       │   └── feature/
 │       ├── embeddings/
 │       │   ├── base.py             # EmbeddingProvider Protocol
 │       │   ├── local.py            # sentence-transformers
@@ -89,6 +94,7 @@ pbi-agent/
 │       ├── mcp_server.py           # MCP entry point (stdio + HTTP)
 │       └── cli.py                  # CLI entry point (argparse)
 ├── tests/
+│   ├── conftest.py                 # make_draft() / make_config() factories
 │   ├── unit/
 │   ├── integration/                # mocked ADO via respx
 │   └── fixtures/
@@ -96,6 +102,12 @@ pbi-agent/
 ```
 
 The module boundaries follow the layered architecture from DESIGN §3.1. `core.py` is the only thing `mcp_server.py` and `cli.py` know about. Everything else is implementation detail behind `core.py`.
+
+Three invariants govern the `engine/` ↔ `witypes/` split and are enforced by tests:
+
+1. **`engine/` must never name a work item type.** No `Bug`, no `Feature`, no `Product Backlog Item`, no `pbi`. Per-type behaviour arrives as a spec argument.
+2. **`witypes/` contains no behaviour** — only `*.toml`, `*.md`, and the two loader modules. It must not import `anthropic` or `httpx`; primitives needing an LLM receive a callable via the `RuleContext` the validator passes in.
+3. **Adding a work item type touches `witypes/<slug>/` and fixtures only.** If you are editing `engine/` or `ado/workitems.py` to add a type, the seam is wrong — stop.
 
 ---
 
@@ -147,8 +159,8 @@ dev = [
 ]
 
 [project.scripts]
-pbi-report = "pbi_agent.cli:main"
-pbi-agent-mcp = "pbi_agent.mcp_server:main"
+pbi-report = "workitem_agent.cli:main"
+pbi-agent-mcp = "workitem_agent.mcp_server:main"
 
 [tool.ruff]
 line-length = 100
@@ -241,156 +253,23 @@ A new contributor's onboarding is complete when this command exits zero.
 
 ## 6. Build phases
 
-Eight vertical slices. Each produces a runnable agent.
+Each phase leaves a runnable, fully green tool. Stop at each definition of done and surface
+results for review before starting the next, per `CLAUDE.md`.
 
-### Phase 0 — Skeleton
+Phases 0–3B are behaviour-preserving refactors that keep the external contract; 4–7 add the new
+capability. The full rationale for each design decision lives in DESIGN §6.
 
-**Modules touched**: `pyproject.toml`, `config.py`, `models.py`, `cli.py`
-
-**Deliverable**: project structure in place, hello-world CLI, config loader functional.
-
-**Definition of done**:
-- `uv sync` completes cleanly
-- `uv run pbi-report --version` prints version
-- `uv run pbi-report --check` reports config-not-found gracefully (no traceback)
-- Pre-commit hooks installed and passing
-
-### Phase 1 — ADO read-only
-
-**Modules touched**: `ado/client.py`, `ado/wiql.py`, `ado/workitems.py`, `errors.py`, `telemetry.py`
-
-**Deliverable**: authenticated ADO client capable of running WIQL queries, fetching work items, and validating area/iteration paths. Telemetry recorder writes a JSONL record for every ADO call.
-
-**Reference**: DESIGN §10.1–10.4, §11.2
-
-**Definition of done**:
-- `uv run pbi-report --check` confirms ADO connectivity and that the area/iteration paths exist (relation targets are not pre-validated — ADO rejects invalid links at create time)
-- 401/403/404 surface as typed exceptions, not raw HTTP errors
-- Every ADO call appears as a `stage: "check"` or similar record in the per-invocation telemetry JSONL (see §8.5)
-- Integration tests pass against mocked ADO (`respx`)
-
-### Phase 2 — Minimal create
-
-**Modules touched**: `input_parser.py` (single-file path only), `extractor.py`, `prompts/extract.md`, `prompts/__init__.py` (loader), `validator.py` (existence-only), `core.py` (`submit` skeleton), `ado/workitems.py` (create)
-
-**Deliverable**: a single-file markdown input becomes a real PBI in ADO when all fields are extractable.
-
-**Reference**: DESIGN §3.4 (prompt management), §5.3 (single-file case), §10.5
-
-**Definition of done**:
-- `uv run pbi-report ./tests/fixtures/sample.md` creates a real PBI in a test project (the test project is the one configured in `pbi-agent.toml` — pointing at a non-production ADO project is the developer's responsibility, not a code switch)
-- The created PBI has correct title (with prepend applied), description, area, iteration, parent link
-- No validation or duplicate detection yet — failing extraction errors loudly
-- Extractor prompt lives in `prompts/extract.md`, not as an inline string in `extractor.py`; loader (`load_prompt("extract")`) returns the file contents
-- Extractor reads the model from `[llm].extractor_model` in config (DESIGN default: `claude-opus-4-7`)
-- Telemetry records a `stage: "extract"` entry with `llm_model`, `tokens_in`, `tokens_out`, `usd_cost`
-
-### Phase 3 — Output linter + strict validation loop
-
-**Modules touched**: `linter.py` (new — deterministic deny-list), `validator.py` (full field rules), `extractor.py` (description quality check, re-extraction with feedback), `prompts/extract_retry.md`, `prompts/description_quality.md`, `cli.py` (interactive prompt loop), `core.py` (`draft` returning DraftResponse)
-
-**Deliverable**: extractor output passes through the linter before the validator runs; missing or low-quality fields trigger user prompts; LLM judges description quality.
-
-**Reference**: DESIGN §7.1 (linter), §7.2–7.4 (validator), §8.2
-
-**Definition of done**:
-- Linter rejects extractor output containing literal placeholders (`[Prepend]`), model apologies, bare `TODO`/`FIXME`, empty required fields, prompt-leakage markers, duplicated criteria, or replacement glyphs
-- On linter or validator rejection, extractor re-runs with findings injected via `prompts/extract_retry.md`; capped at `[retry].extraction_max_attempts = 2` total attempts (1 initial + 1 retry), shared across linter and validator. On exhaustion, findings surface to the user and the agent stops without contacting ADO
-- CLI loops on missing fields until ready, then submits
-- Warnings surface but don't block
-- LLM description-quality check is a single call returning the structured judgment from DESIGN §7.3, using `claude-sonnet-4-6` (from `[llm].description_quality_model`)
-- `--non-interactive` exits non-zero with the structured error JSON
-- Strict mode is always on — there is no `--non-strict` flag and no config toggle to disable validation
-- Telemetry records `stage: "lint"`, `stage: "validate"`, and `stage: "description_quality"` entries, each with `outcome` and `attempt`
-
-### Phase 4 — Freeform dir + attachments
-
-**Modules touched**: `input_parser.py` (full directory walking), `ado/attachments.py`, `extractor.py` (multi-file context)
-
-**Deliverable**: a directory of mixed files becomes a PBI with embedded images and code blocks.
-
-**Reference**: DESIGN §5.3 (full table), §10.7
-
-**Definition of done**:
-- `uv run pbi-report ./tests/fixtures/sample-dir/` handles `.md` + `.png` + `.log` + `.cs` correctly
-- Image attachments upload and are referenced in description HTML
-- Code files appear as fenced code blocks with language hints
-- Attachment upload retries once on failure, then degrades gracefully (DESIGN §12)
-
-### Phase 5 — Duplicate detection
-
-**Modules touched**: `embeddings/base.py`, `embeddings/local.py`, `dup_detector.py`, `core.py` (`submit` calls dup_detector before create)
-
-**Deliverable**: three-tier match behavior with local embeddings.
-
-**Reference**: DESIGN §9.1, §9.2
-
-**Definition of done**:
-- WIQL pre-filter returns top N candidates by lexical match
-- Local sentence-transformers model embeds candidates + new draft
-- Cosine similarity computed; results bucketed by 0.65 / 0.85 thresholds
-- Weak matches reported in `SubmitResponse.weak_matches` alongside the created PBI
-- Strong matches go through to Phase 6 (placeholder: log and create new for now)
-
-### Phase 6 — Novelty judge + append flow
-
-**Modules touched**: `novelty_judge.py`, `prompts/novelty_judge.md`, `ado/workitems.py` (PATCH for System.History), `core.py` (full submit flow)
-
-**Deliverable**: strong matches result in either appending to Discussion or no-op, per the novelty judge.
-
-**Reference**: DESIGN §9.3, §10.6
-
-**Definition of done**:
-- Re-submitting an existing issue with new info results in `duplicate_appended`
-- Re-submitting with no new info results in `duplicate_no_new_info`
-- Novelty judge prompt lives in `prompts/novelty_judge.md`
-- Novelty judge uses `claude-sonnet-4-6` (from `[llm].novelty_judge_model`) — small structured judgment, no need for Opus
-- Novelty judge failure (LLM error) defaults to *create new* and logs the failure (DESIGN §12)
-- Cloud embedding providers (voyage, openai) implemented and selectable via config
-- Telemetry records `stage: "novelty_judge"`, `stage: "append"`, and `stage: "create"` with full token/cost accounting
-
-### Phase 7 — MCP server
-
-**Modules touched**: `mcp_server.py`, `core.py` (no new logic, just exposure)
-
-**Deliverable**: same functionality exposed as MCP tools over stdio and HTTP.
-
-**Reference**: DESIGN §8.1, this doc §12
-
-**Definition of done**:
-- `pbi-agent-mcp --transport stdio` launchable from Claude Desktop
-- `pbi-agent-mcp --transport http --port 3000` runs a long-lived server with bearer-token auth
-- All three tools (`pbi_draft`, `pbi_submit`, `pbi_search`) callable end-to-end
-- DraftResponse / SubmitResponse / SearchResponse shapes match DESIGN §8 exactly
-
-### Phase 8 — Polish
-
-**Modules touched**: `cli.py` (flags), `core.py` (batch mode), all error paths
-
-**Deliverable**: production-ready CLI with all flags from DESIGN §5.2, complete error handling matrix from DESIGN §10.8.
-
-**Definition of done**:
-- `--batch`, `--dry-run`, `--non-interactive`, `--json` all work
-- Batch mode reports per-item results (DESIGN §11.1)
-- 429 backoff respects `Retry-After`
-- 5xx retries twice with exponential backoff
-- Coverage targets met (see §7)
-- Smoke tests pass against real ADO
-
-### Phase 9 — Search flag
-
-**Modules touched**: `cli.py` only
-
-**Deliverable**: `--search` mode switch exposing the existing `core.search()` function via the CLI. No new core logic — this is a thin shim over the WIQL + semantic pipeline already used by the MCP `pbi_search` tool (DESIGN §5.2).
-
-**Definition of done**:
-- `pbi-report --search ./notes.md` returns ranked candidates from ADO
-- `pbi-report --search ./issue-dir/` reads directory content and searches
-- `pbi-report --search "inline query"` treats the string as the query directly
-- `pbi-report --search ./notes.md --json` emits `{"status": "search_results", "query": "...", "candidates": [...]}`
-- No matches → exits 0 with a clear "no matches" message
-- `--search --dry-run` rejected with non-zero exit and descriptive error
-- 7 new unit tests in `tests/unit/test_cli_flags.py` pass
+| Phase | Deliverable | Definition of done |
+|---|---|---|
+| 0 — Fork, rename, restructure, clean up | Clone repointed at its own remote; `pbi_agent` → `workitem_agent`; `engine/` created; dist/CLI/MCP/config/env renamed with deprecated aliases; `tests/conftest.py` factories; cleanup of unrelated docs, the completed build log, and dead config | Full suite green with **zero assertion changes**; `workitem-report --version` → `0.2.0`; `pbi-report --version` still works; a legacy `pbi-agent.toml` still loads; `bump_prompts.py` no-ops on a clean tree |
+| 1 — Type-spec layer | `witypes/spec.py`, `witypes/__init__.py`, `engine/rules.py`, `engine/shapers.py`, `witypes/common/`, `witypes/product_backlog_item/` encoding today's behaviour exactly | `load_spec("product_backlog_item")` round-trips; **no pipeline module imports `witypes` yet**; the three §2 invariant tests pass |
+| 2 — Config resolution + `--type` | `work_item_type` in config, `TypeOverrideConfig`, `ResolvedTypeConfig`, `config.resolve_type()`, `--type` flag, MCP `type` parameter, `--check` field-existence verification against live ADO | `workitem-report --check --type product_backlog_item` passes against real ADO; the 5-level precedence matrix is unit-tested; an unknown `[types.x]` is a startup `ConfigError` |
+| 3A — Spec-drive the draft side | `Draft` reshape (`work_item_type`, `extras`), `build_extract_tool(spec)`, prompt partials + `compose_extract_prompt` | Composed PBI prompt contains every field rule of the frozen `extract.md`; `--dry-run` draft equivalent to the baseline's on the same input |
+| 3B — Spec-drive validate/lint/create/WIQL — **parity gate** | Rule loop in `validator`, spec-driven `linter`, `create_work_item(client, draft, spec)`, `IN (…)` WIQL, `work_item_id` in responses | Four golden checks against the baseline: JSON-patch byte-identical, WIQL identical modulo `IN`, validator table identical, and an end-to-end draft diff over the sample corpus |
+| 4 — Bug | `witypes/bug/` spec + prompts + fixtures | `--check --type bug` passes; a real Bug is created with Repro Steps and Value Area populated; **zero lines changed in `engine/` or `ado/workitems.py`** |
+| 5 — Feature | `witypes/feature/` spec + prompts + fixtures | A real Feature is created; again zero `engine/` changes |
+| 6 — Cross-type duplicate awareness | `type_scope`, `cross_type_matches`, `link_cross_type_matches`, cross-type `--search` | A Bug matching an existing PBI **creates the Bug** and reports the PBI as a cross-type match, never appending |
+| 7 — Surfaces and docs | Spec-driven preview labels, report Type column, `--batch --type`, MCP finalised, DESIGN/IMPLEMENTATION/README rewrite | All three types work through CLI and MCP; `grep -ri "pbi_id\|pbi_agent" src/` returns only the deprecation aliases |
 
 ---
 
@@ -465,7 +344,7 @@ Stderr is the only safe channel that works in both modes.
 
 Distinct from human-readable logging (§8.1–8.4), the agent writes a structured per-invocation telemetry trace to a JSONL file. Logs are for humans tailing a console; telemetry is for `jq`, dashboards, and answering "how much did this cost / why was it slow" after the fact.
 
-**Module**: `pbi_agent/telemetry.py`. Single class `TelemetryRecorder` instantiated once per invocation. Records via `recorder.record(stage, ...)` which appends one JSON object per line to the configured file. Atomic-append safe via stdlib `open(path, "a")` with the file flushed after each write.
+**Module**: `workitem_agent/telemetry.py`. Single class `TelemetryRecorder` instantiated once per invocation. Records via `recorder.record(stage, ...)` which appends one JSON object per line to the configured file. Atomic-append safe via stdlib `open(path, "a")` with the file flushed after each write.
 
 **File location**: `~/.local/state/pbi-agent/telemetry/<YYYY-MM>.jsonl` by default (one file per month, simple rotation). Overridable via `PBI_AGENT_TELEMETRY_PATH` env var or `[telemetry].path` in config. Priority: env var > config path > default. An empty value at any level falls through to the next — it does not disable recording. Telemetry is disabled only by setting `[telemetry].enabled = false` in config.
 
@@ -505,7 +384,7 @@ Fields not applicable to a stage are explicitly `null` rather than omitted, so d
 
 ### 9.1 Exception hierarchy
 
-Defined in `pbi_agent/errors.py`:
+Defined in `workitem_agent/errors.py`:
 
 ```python
 class PbiAgentError(Exception): ...
@@ -600,7 +479,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src/
-      - run: uv run pytest --cov=pbi_agent --cov-report=term-missing
+      - run: uv run pytest --cov=workitem_agent --cov-report=term-missing
 ```
 
 Cache the uv venv keyed on `uv.lock` for faster builds.
@@ -658,7 +537,7 @@ Both modes back onto the same `core.py` functions. The transport adapter is the 
 | Smoke tests gated behind env var | Real ADO calls are slow and have side effects; never run by default |
 | Coverage targets vary by module | Pure logic gets 80%; glue code gets 60%; embedded third-party libs get 50%. Strict uniform targets create incentive to test the wrong things |
 | Eight vertical phases | Each produces a runnable agent; alternative (horizontal layers) would mean weeks before first useful run |
-| Prompts as `.md` files under `src/pbi_agent/prompts/` | Matches DESIGN §3.4; reviewable in PRs; loader is a one-function module; no template engine needed in v1 (plain string read) |
+| Prompts as `.md` files under `src/workitem_agent/prompts/` | Matches DESIGN §3.4; reviewable in PRs; loader is a one-function module; no template engine needed in v1 (plain string read) |
 | Telemetry JSONL via stdlib only (`json` + `open`) | Same logic as keeping `logging` stdlib — one less dependency. JSONL is grep-/jq-friendly. Append-mode writes are atomic for short records on POSIX and Windows |
 | Monthly-rolled telemetry file rather than per-invocation | Per-invocation files create thousands of tiny files; monthly is cheap to grep and easy to archive |
 | Cost table maintained in `telemetry.py` | One place to update on Anthropic pricing changes; missing models degrade gracefully to `usd_cost: null` rather than failing the run |

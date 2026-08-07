@@ -9,22 +9,16 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.core import submit
-from pbi_agent.dup_detector import DupResult
-from pbi_agent.models import (
+from tests.conftest import make_config, make_draft
+from workitem_agent.core import submit
+from workitem_agent.engine.dup_detector import DupResult
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     Draft,
-    DuplicateDetectionConfig,
     EmbeddingConfig,
-    LlmConfig,
-    RetryConfig,
     SearchCandidate,
-    TelemetryConfig,
-    TitleConfig,
 )
-from pbi_agent.telemetry import TelemetryRecorder
+from workitem_agent.telemetry import TelemetryRecorder
 
 ORG = "https://dev.azure.com/testorg"
 PROJECT = "TestProject"
@@ -41,20 +35,17 @@ def _make_draft(**overrides: object) -> Draft:
         "tags": [],
         "relations": [],
     }
-    defaults.update(overrides)
-    return Draft(**defaults)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **overrides})
 
 
 def _make_config() -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(org_url=ORG, project=PROJECT, pat_env_var="ADO_PAT"),
-        defaults=DefaultsConfig(area_path=f"{PROJECT}\\MyArea", iteration_path=PROJECT),
-        title=TitleConfig(prepend="[Tag]", require_subtype_tag=False),
-        duplicate_detection=DuplicateDetectionConfig(),
+    return make_config(
+        org_url=ORG,
+        project=PROJECT,
+        prepend="[Tag]",
+        require_subtype_tag=False,
         embedding=EmbeddingConfig(provider="local"),
-        llm=LlmConfig(api_key_env_var="ANTHROPIC_API_KEY"),
-        retry=RetryConfig(),
-        telemetry=TelemetryConfig(enabled=False),
+        api_key_env_var="ANTHROPIC_API_KEY",
     )
 
 
@@ -76,8 +67,8 @@ def test_submit_no_duplicates_creates_pbi(monkeypatch: pytest.MonkeyPatch) -> No
 
     empty_dup = DupResult()
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=empty_dup),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.find_duplicates", return_value=empty_dup),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
@@ -104,8 +95,8 @@ def test_submit_with_weak_matches_creates_and_reports(monkeypatch: pytest.Monkey
     dup_with_weak = DupResult(weak_matches=[weak])
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup_with_weak),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_with_weak),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
     ):
         result = submit(_make_draft(), config=_make_config(), recorder=_make_recorder())
 
@@ -154,14 +145,14 @@ def test_submit_with_strong_match_judge_fails_creates(
     )
     dup_with_strong = DupResult(strong_matches=[strong])
 
-    from pbi_agent.errors import LLMError
+    from workitem_agent.errors import LLMError
 
     with (
-        caplog.at_level(logging.WARNING, logger="pbi_agent.core"),
-        patch("pbi_agent.core.find_duplicates", return_value=dup_with_strong),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        caplog.at_level(logging.WARNING, logger="workitem_agent.core"),
+        patch("workitem_agent.core.find_duplicates", return_value=dup_with_strong),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
         patch(
-            "pbi_agent.core.judge_novelty",
+            "workitem_agent.core.judge_novelty",
             side_effect=LLMError("Anthropic API error: simulated failure"),
         ),
     ):
@@ -215,13 +206,13 @@ def test_submit_weak_and_strong_creates_with_weak_in_response(
     )
     dup = DupResult(weak_matches=[weak], strong_matches=[strong])
 
-    from pbi_agent.errors import LLMError
+    from workitem_agent.errors import LLMError
 
     with (
-        patch("pbi_agent.core.find_duplicates", return_value=dup),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.core.find_duplicates", return_value=dup),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
         patch(
-            "pbi_agent.core.judge_novelty",
+            "workitem_agent.core.judge_novelty",
             side_effect=LLMError("simulated failure"),
         ),
     ):

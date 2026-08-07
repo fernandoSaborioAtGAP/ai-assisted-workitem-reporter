@@ -10,25 +10,18 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.ado.client import AdoClient
-from pbi_agent.ado.workitems import create_pbi
-from pbi_agent.cli import _cmd_report
-from pbi_agent.models import (
+from tests.conftest import make_config, make_draft
+from workitem_agent.ado.client import AdoClient
+from workitem_agent.ado.workitems import create_pbi
+from workitem_agent.cli import _cmd_report
+from workitem_agent.engine.validator import validate
+from workitem_agent.models import (
     AgentConfig,
-    AzureDevOpsConfig,
-    DefaultsConfig,
     DescriptionQualityResult,
     Draft,
-    DuplicateDetectionConfig,
-    EmbeddingConfig,
-    LlmConfig,
     Relation,
-    RetryConfig,
-    TelemetryConfig,
-    TitleConfig,
 )
-from pbi_agent.telemetry import TelemetryRecorder
-from pbi_agent.validator import validate
+from workitem_agent.telemetry import TelemetryRecorder
 
 ORG = "https://dev.azure.com/testorg"
 PROJECT = "TestProject"
@@ -50,27 +43,18 @@ def _make_draft(**overrides: object) -> Draft:
         "tags": ["regression"],
         "relations": [Relation(id=123, relation="parent")],
     }
-    defaults.update(overrides)
-    return Draft(**defaults)  # type: ignore[arg-type]
+    return make_draft(**{**defaults, **overrides})
 
 
 def _make_config() -> AgentConfig:
-    return AgentConfig(
-        azure_devops=AzureDevOpsConfig(org_url=ORG, project=PROJECT, pat_env_var="ADO_PAT"),
-        defaults=DefaultsConfig(
-            area_path=f"{PROJECT}\\MyArea",
-            iteration_path=PROJECT,
-            relations=[Relation(id=123, relation="parent")],
-        ),
-        title=TitleConfig(prepend="[Prepend]", require_subtype_tag=False),
-        duplicate_detection=DuplicateDetectionConfig(),
-        embedding=EmbeddingConfig(),
-        llm=LlmConfig(
-            extractor_model="claude-sonnet-4-6",
-            api_key_env_var="ANTHROPIC_API_KEY",
-        ),
-        retry=RetryConfig(),
-        telemetry=TelemetryConfig(enabled=False),
+    return make_config(
+        org_url=ORG,
+        project=PROJECT,
+        relations=[Relation(id=123, relation="parent")],
+        prepend="[Prepend]",
+        require_subtype_tag=False,
+        extractor_model="claude-sonnet-4-6",
+        api_key_env_var="ANTHROPIC_API_KEY",
     )
 
 
@@ -200,7 +184,7 @@ def test_validate_no_criteria_fails() -> None:
     assert any(e.field == "acceptance_criteria" for e in result.errors)
 
 
-@patch("pbi_agent.validator._check_description_quality")
+@patch("workitem_agent.engine.validator._check_description_quality")
 def test_validate_full_draft_passes(mock_dq: MagicMock) -> None:
     mock_dq.return_value = DescriptionQualityResult(
         covers_what=True,
@@ -293,7 +277,7 @@ def test_cli_report_creates_pbi(
 
     import argparse
 
-    from pbi_agent.dup_detector import DupResult
+    from workitem_agent.engine.dup_detector import DupResult
 
     args = argparse.Namespace(
         config=config_file,
@@ -306,9 +290,9 @@ def test_cli_report_creates_pbi(
     )
 
     with (
-        patch("pbi_agent.extractor.extract", return_value=_FAKE_EXTRACT_RETURN),
-        patch("pbi_agent.core.find_duplicates", return_value=DupResult()),
-        patch("pbi_agent.core.make_embedding_provider", return_value=None),
+        patch("workitem_agent.engine.extractor.extract", return_value=_FAKE_EXTRACT_RETURN),
+        patch("workitem_agent.core.find_duplicates", return_value=DupResult()),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
     ):
         exit_code = _cmd_report(args)
 

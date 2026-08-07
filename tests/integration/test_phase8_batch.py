@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 import pytest
 
-from pbi_agent.cli import _cmd_batch, _cmd_report
-from pbi_agent.errors import PbiAgentError
-from pbi_agent.models import (
+from tests.conftest import make_draft
+from workitem_agent.cli import _cmd_batch, _cmd_report
+from workitem_agent.errors import PbiAgentError
+from workitem_agent.models import (
     Draft,
     DraftResponse,
     MissingField,
@@ -48,7 +49,7 @@ def config_file(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def ready_draft() -> Draft:
-    return Draft(
+    return make_draft(
         title="[TestProject] [BugFix] Login crashes on empty password",
         description=(
             "<p>The login page crashes when submitting an empty password field. "
@@ -123,8 +124,8 @@ def test_batch_all_succeed(
         return ready_response
 
     with (
-        patch("pbi_agent.cli.core.draft", side_effect=fake_draft),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", side_effect=fake_draft),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_batch(args)
 
@@ -171,8 +172,8 @@ def test_batch_partial_failure_exit_1(
         return ready_response
 
     with (
-        patch("pbi_agent.cli.core.draft", side_effect=selective_draft),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", side_effect=selective_draft),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_batch(args)
 
@@ -206,8 +207,8 @@ def test_batch_json_output_is_valid_array(
     args = _make_args(config_file, batch_dir, batch=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_batch(args)
 
@@ -249,8 +250,8 @@ def test_batch_json_output_includes_failed_items(
         return ready_response
 
     with (
-        patch("pbi_agent.cli.core.draft", side_effect=flaky),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", side_effect=flaky),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_batch(args)
 
@@ -284,8 +285,8 @@ def test_batch_dry_run_does_not_submit(
     args = _make_args(config_file, batch_dir, batch=True, dry_run=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit") as mock_submit,
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit") as mock_submit,
     ):
         rc = _cmd_batch(args)
 
@@ -318,8 +319,8 @@ def test_single_item_dry_run_json(
     args = _make_args(config_file, issue_dir, dry_run=True, json_output=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit") as mock_submit,
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit") as mock_submit,
     ):
         rc = _cmd_report(args)
 
@@ -347,8 +348,8 @@ def test_single_item_json_success(
     args = _make_args(config_file, issue_dir, json_output=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_report(args)
 
@@ -377,7 +378,7 @@ def test_single_item_non_interactive_needs_info_json(
 
     args = _make_args(config_file, issue_dir, non_interactive=True)
 
-    with patch("pbi_agent.cli.core.draft", return_value=needs_info):
+    with patch("workitem_agent.cli.core.draft", return_value=needs_info):
         rc = _cmd_report(args)
 
     assert rc == 1
@@ -409,8 +410,8 @@ def test_batch_table_shows_source_column(
     args = _make_args(config_file, batch_dir, batch=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         _cmd_batch(args)
 
@@ -445,8 +446,8 @@ def test_batch_writes_markdown_report(
     args = _make_args(config_file, batch_dir, batch=True, no_report=False)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_batch(args)
 
@@ -481,8 +482,8 @@ def test_no_report_flag_suppresses_file(
     args = _make_args(config_file, batch_dir, batch=True, no_report=True)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         _cmd_batch(args)
 
@@ -511,8 +512,8 @@ def test_report_disabled_in_config(
     args = _make_args(config_path, batch_dir, batch=True, no_report=False)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         _cmd_batch(args)
 
@@ -538,8 +539,8 @@ def test_single_run_writes_report(
     args = _make_args(config_file, issue_dir, no_report=False)
 
     with (
-        patch("pbi_agent.cli.core.draft", return_value=ready_response),
-        patch("pbi_agent.cli.core.submit", return_value=submit_created),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
     ):
         rc = _cmd_report(args)
 

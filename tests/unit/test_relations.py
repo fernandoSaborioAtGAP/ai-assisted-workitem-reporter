@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from pbi_agent.models import Relation
-from pbi_agent.relations import (
+from workitem_agent.models import Relation
+from workitem_agent.relations import (
     RELATION_TYPE_ALIASES,
     coerce_relations,
     parse_relations_spec,

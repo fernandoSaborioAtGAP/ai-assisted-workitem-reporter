@@ -13,8 +13,8 @@ import pytest
 import respx
 from httpx import Response
 
-from pbi_agent.ado.client import _MAX_RETRIES_5XX, _MAX_RETRIES_429, AdoClient
-from pbi_agent.errors import AdoApiError
+from workitem_agent.ado.client import _MAX_RETRIES_5XX, _MAX_RETRIES_429, AdoClient
+from workitem_agent.errors import AdoApiError
 
 ORG = "https://dev.azure.com/testorg"
 PROJECT = "TestProject"
@@ -31,7 +31,7 @@ def make_client() -> AdoClient:
 @respx.mock
 @pytest.mark.asyncio
 async def test_retry_5xx_succeeds_on_second_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     async def _noop_sleep(_: float) -> None:
         pass
@@ -55,7 +55,7 @@ async def test_retry_5xx_succeeds_on_second_attempt(monkeypatch: pytest.MonkeyPa
 @respx.mock
 @pytest.mark.asyncio
 async def test_retry_429_uses_retry_after_header_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     sleep_calls: list[float] = []
 
@@ -81,7 +81,7 @@ async def test_retry_429_uses_retry_after_header_value(monkeypatch: pytest.Monke
 async def test_retry_429_defaults_to_1s_when_no_retry_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     sleep_calls: list[float] = []
 
@@ -110,7 +110,7 @@ async def test_retry_429_defaults_to_1s_when_no_retry_after(
 async def test_retry_5xx_exponential_backoff_progression(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     sleep_calls: list[float] = []
 
@@ -163,7 +163,7 @@ def test_retry_constants() -> None:
 @respx.mock
 @pytest.mark.asyncio
 async def test_post_propagates_429_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    import pbi_agent.ado.client as ado_client_mod
+    import workitem_agent.ado.client as ado_client_mod
 
     async def _noop_sleep(_: float) -> None:
         pass
