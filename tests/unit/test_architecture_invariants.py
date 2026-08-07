@@ -156,30 +156,37 @@ def test_adding_a_type_needs_no_code_change() -> None:
     assert set(available_types()) == on_disk
 
 
-def test_no_pipeline_module_imports_witypes_yet() -> None:
-    """Phase 1 delivers the type layer unwired; Phases 2-3 connect it.
+def test_the_ado_layer_stays_free_of_the_type_registry() -> None:
+    """ado/ speaks HTTP and JSON-patch; which type it is writing is the caller's business.
 
-    Delete this test in Phase 2, when config.resolve_type() legitimately imports
-    the registry.
+    (Phase 1's "nothing is wired yet" check retired here — Phase 2 deliberately
+    wires config/cli/core to the registry.)
     """
-    pipeline = [
-        SRC / "core.py",
-        SRC / "cli.py",
-        SRC / "mcp_server.py",
-        SRC / "config.py",
-        SRC / "models.py",
-        *(p for p in ENGINE.glob("*.py")),
-        *(SRC / "ado").glob("*.py"),
-    ]
     importers = []
-    for module in pipeline:
+    for module in sorted((SRC / "ado").glob("*.py")):
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
                 "workitem_agent.witypes"
             ):
-                # engine/rules.py may reference witypes.spec for type annotations only.
-                if module.name == "rules.py" and node.module == "workitem_agent.witypes.spec":
-                    continue
                 importers.append(f"{module.name} -> {node.module}")
-    assert not importers, "unexpected wiring in Phase 1: " + ", ".join(importers)
+    assert not importers, "ado/ must stay registry-free: " + ", ".join(importers)
+
+
+def test_only_config_resolves_a_type() -> None:
+    """resolve_type() is the single entry point, so precedence lives in one place.
+
+    Stages receive a ResolvedTypeConfig; they must not re-resolve one themselves,
+    which would let two call sites disagree about the effective settings.
+    """
+    callers = []
+    for module in sorted(SRC.rglob("*.py")):
+        if module.name in {"config.py", "__init__.py"}:
+            continue
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "workitem_agent.witypes":
+                names = {a.name for a in node.names}
+                if "load_spec" in names:
+                    callers.append(f"{module.name} imports load_spec")
+    assert not callers, "load_spec belongs behind config.resolve_type: " + ", ".join(callers)

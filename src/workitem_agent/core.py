@@ -11,6 +11,7 @@ from pathlib import Path
 from workitem_agent.ado.attachments import upload_attachment
 from workitem_agent.ado.client import AdoClient
 from workitem_agent.ado.workitems import append_to_discussion, create_pbi, fetch_work_items
+from workitem_agent.config import resolve_type
 from workitem_agent.embeddings import make_embedding_provider
 from workitem_agent.engine import extractor as _ext
 from workitem_agent.engine import linter as _lint
@@ -100,17 +101,22 @@ def draft(
     total extraction attempts, shared across linter and validator failures.
     See DESIGN §7, §10.7.
     """
+    # ── Resolve the work item type and its settings (DESIGN §4.3) ───────────
+    # One call collapses CLI/MCP overrides, [types.<slug>], the global blocks and
+    # the spec's own defaults into a single object, so every stage below reads
+    # `tcfg` instead of reaching into `config`.
+    tcfg = resolve_type(config, overrides=overrides)
+    recorder.set_work_item_type(tcfg.slug)
+
     api_key = os.environ[config.llm.api_key_env_var]
     max_attempts = config.retry.extraction_max_attempts
 
-    # ── Resolve effective relations (per-invocation override) ────────────────
-    # A caller (CLI --relations flag, MCP `overrides` arg) may replace the
-    # configured relations for this run. `is not None` — not truthiness — so an
-    # explicit empty list clears all links rather than falling back to config.
+    # `is not None` — not truthiness — so an explicit `--relations ""` clears all
+    # links rather than falling back to the configured defaults.
     if overrides is not None and overrides.get("relations") is not None:
         effective_relations = coerce_relations(overrides["relations"])
     else:
-        effective_relations = list(config.defaults.relations)
+        effective_relations = list(tcfg.relations)
 
     # ── Upload attachments (once, before the retry loop) ─────────────────────
     # image_attachments: (filename, url) pairs for images that uploaded OK.
@@ -162,14 +168,14 @@ def draft(
             if attempt == 1:
                 draft_obj, tok_in, tok_out = _ext.extract(
                     text_content,
-                    llm_model=config.llm.extractor_model,
+                    llm_model=tcfg.llm.extractor_model,
                     api_key=api_key,
-                    area_path=config.defaults.area_path,
-                    iteration_path=config.defaults.iteration_path,
+                    area_path=tcfg.area_path,
+                    iteration_path=tcfg.iteration_path,
                     relations=effective_relations,
-                    require_subtype_tag=config.title.require_subtype_tag,
-                    infer_tags=config.extraction.infer_tags,
-                    max_tokens=config.llm.extractor_max_tokens,
+                    require_subtype_tag=tcfg.title.require_subtype_tag,
+                    infer_tags=tcfg.extraction.infer_tags,
+                    max_tokens=tcfg.llm.extractor_max_tokens,
                 )
             else:
                 if last_extraction_error is not None:
@@ -179,20 +185,20 @@ def draft(
                 draft_obj, tok_in, tok_out = _ext.extract_with_feedback(
                     text_content,
                     feedback,
-                    llm_model=config.llm.extractor_model,
+                    llm_model=tcfg.llm.extractor_model,
                     api_key=api_key,
-                    area_path=config.defaults.area_path,
-                    iteration_path=config.defaults.iteration_path,
+                    area_path=tcfg.area_path,
+                    iteration_path=tcfg.iteration_path,
                     relations=effective_relations,
-                    require_subtype_tag=config.title.require_subtype_tag,
-                    infer_tags=config.extraction.infer_tags,
-                    max_tokens=config.llm.extractor_max_tokens,
+                    require_subtype_tag=tcfg.title.require_subtype_tag,
+                    infer_tags=tcfg.extraction.infer_tags,
+                    max_tokens=tcfg.llm.extractor_max_tokens,
                 )
             # Extraction succeeded — clear any prior incomplete-extraction state so
             # a subsequent lint/validator retry uses the right feedback.
             last_extraction_error = None
             # Apply title prepend before linting so linter sees the final title
-            draft_obj.title = f"{config.title.prepend} {draft_obj.title}".strip()
+            draft_obj.title = f"{tcfg.title.prepend} {draft_obj.title}".strip()
             ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
             recorder.record(
                 "extract",

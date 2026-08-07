@@ -63,6 +63,16 @@ class TelemetryRecorder:
         self._invocation_id = invocation_id
         self._path = path
         self._warned_models: set[str] = set()
+        self._work_item_type: str | None = None
+
+    def set_work_item_type(self, slug: str) -> None:
+        """Stamp every subsequent record with the type this run is producing.
+
+        Set once per invocation rather than passed to each record() call. The
+        slug is structural, not content, so it respects the privacy invariant
+        while answering "which types cost what".
+        """
+        self._work_item_type = slug
 
     def record(
         self,
@@ -108,6 +118,7 @@ class TelemetryRecorder:
 
         record: dict[str, object] = {
             "invocation_id": self._invocation_id,
+            "work_item_type": self._work_item_type,
             "stage": stage,
             "ts_start": ts_start,
             "ts_end": ts_end,

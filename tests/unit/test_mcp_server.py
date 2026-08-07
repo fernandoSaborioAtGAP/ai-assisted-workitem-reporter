@@ -59,6 +59,53 @@ async def test_pbi_draft_returns_ready_shape():
     assert "warnings" in result
 
 
+async def test_pbi_draft_forwards_the_type_parameter_as_an_override():
+    from workitem_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
+        await pbi_draft("some input", type="product_backlog_item")
+
+    assert mock_draft.call_args.kwargs["overrides"] == {"work_item_type": "product_backlog_item"}
+
+
+async def test_pbi_draft_without_a_type_sends_no_override():
+    """Omitting `type` must fall through to the configured default, not force one."""
+    from workitem_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
+        await pbi_draft("some input")
+
+    assert mock_draft.call_args.kwargs["overrides"] is None
+
+
+async def test_pbi_draft_type_parameter_beats_the_overrides_key():
+    """The documented parameter is what shows up in the tool schema, so it wins."""
+    from workitem_agent.mcp_server import pbi_draft
+
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
+        await pbi_draft(
+            "some input",
+            type="product_backlog_item",
+            overrides={"work_item_type": "something_else", "relations": []},
+        )
+
+    overrides = mock_draft.call_args.kwargs["overrides"]
+    assert overrides["work_item_type"] == "product_backlog_item"
+    assert overrides["relations"] == []
+
+
 async def test_pbi_draft_returns_needs_info_shape():
     from workitem_agent.mcp_server import pbi_draft
 

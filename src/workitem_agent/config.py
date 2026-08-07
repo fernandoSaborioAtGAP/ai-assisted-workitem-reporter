@@ -11,12 +11,26 @@ from __future__ import annotations
 
 import logging
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
+from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from workitem_agent.errors import ConfigError
-from workitem_agent.models import AgentConfig
+from workitem_agent.models import (
+    AgentConfig,
+    DuplicateDetectionConfig,
+    ExtractionConfig,
+    LlmConfig,
+    ResolvedTypeConfig,
+    TitleConfig,
+    TitleOverride,
+    TypeOverrideConfig,
+)
+from workitem_agent.witypes import load_spec
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +78,7 @@ def _resolve_path(config_path: Path | None) -> Path:
     searched = ", ".join(str(c) for c in candidates)
     raise ConfigError(
         f"No config file found. Searched: {searched}\n"
-        "Create pbi-agent.toml in the current directory, or pass --config <path>."
+        "Create workitem-agent.toml in the current directory, or pass --config <path>."
     )
 
 
@@ -83,3 +97,123 @@ def _parse(raw: dict[str, object], path: Path) -> AgentConfig:
         return AgentConfig.model_validate(raw)
     except PydanticValidationError as exc:
         raise ConfigError(f"Invalid configuration in {path}:\n{exc}") from exc
+
+
+# ── Per-type resolution (DESIGN §4.3) ────────────────────────────────────────
+
+
+def resolve_slug(config: AgentConfig, overrides: Mapping[str, object] | None = None) -> str:
+    """Pick the work item type for this run: caller's choice, else the configured default."""
+    if overrides is not None:
+        requested = overrides.get("work_item_type")
+        if requested is not None:
+            return str(requested)
+    return config.defaults.work_item_type
+
+
+def resolve_type(
+    config: AgentConfig,
+    slug: str | None = None,
+    overrides: Mapping[str, object] | None = None,
+) -> ResolvedTypeConfig:
+    """Collapse config, per-type overrides and the spec into one resolved object.
+
+    Precedence, highest first:
+
+    1. CLI flag / MCP argument  (``overrides``)
+    2. ``[types.<slug>]``       (per-type table)
+    3. ``[defaults]`` / ``[title]`` / ...  (global blocks)
+    4. the spec's own ``[defaults]`` block in ``witypes/<slug>/spec.toml``
+    5. the pydantic model default
+
+    Raises ConfigError for an unknown or disabled type.
+    """
+    slug = slug or resolve_slug(config, overrides)
+    spec = load_spec(slug)  # raises ConfigError listing the known types
+
+    per_type = config.types.get(slug, TypeOverrideConfig())
+    if not per_type.enabled:
+        raise ConfigError(
+            f"Work item type '{slug}' is disabled in this config "
+            f"([types.{slug}] enabled = false). Remove that line to use it."
+        )
+
+    return ResolvedTypeConfig(
+        spec=spec,
+        area_path=_first(
+            _override(overrides, "area_path"), per_type.area_path, config.defaults.area_path
+        ),
+        iteration_path=_first(
+            _override(overrides, "iteration_path"),
+            per_type.iteration_path,
+            config.defaults.iteration_path,
+        ),
+        relations=_first(
+            _override(overrides, "relations"), per_type.relations, config.defaults.relations
+        ),
+        title=_resolve_title(config, spec, per_type),
+        duplicate_detection=_merge(
+            config.duplicate_detection, per_type.duplicate_detection, DuplicateDetectionConfig
+        ),
+        extraction=_merge(config.extraction, per_type.extraction, ExtractionConfig),
+        llm=_merge(config.llm, per_type.llm, LlmConfig),
+        dup_search_types=_first(per_type.dup_search_types, spec.dup_search_types, [spec.ado_name]),
+        constants=_first(per_type.constants, spec.constants, {}),
+    )
+
+
+def _override(overrides: Mapping[str, object] | None, key: str) -> object | None:
+    return None if overrides is None else overrides.get(key)
+
+
+def _first(*candidates: Any) -> Any:
+    """First candidate that is not None.
+
+    An empty list or dict is a real value, not an absence — ``--relations ""``
+    deliberately means "create this item with no links".
+    """
+    for candidate in candidates:
+        if candidate is not None:
+            return candidate
+    return None
+
+
+def _resolve_title(
+    config: AgentConfig, spec: WorkItemTypeSpec, per_type: TypeOverrideConfig
+) -> TitleConfig:
+    """Title knobs, with the spec's own defaults sitting below the global block.
+
+    ``require_subtype_tag`` is the one knob a spec is likely to have an opinion
+    about, so a type can ship "titles of this kind don't need a bracket tag"
+    without every config having to say so.
+    """
+    override = per_type.title or TitleOverride()
+    return TitleConfig(
+        prepend=_first(override.prepend, config.title.prepend, spec.defaults.title_prepend, ""),
+        require_subtype_tag=_first(
+            override.require_subtype_tag,
+            _explicit(config, "title", "require_subtype_tag"),
+            spec.defaults.require_subtype_tag,
+            True,
+        ),
+    )
+
+
+def _explicit(config: AgentConfig, block: str, key: str) -> object | None:
+    """The value of ``config.<block>.<key>`` only if the file actually set it.
+
+    Without this, a model default (``require_subtype_tag = True``) would always
+    outrank the spec's own default, making level 4 of the chain unreachable.
+    """
+    sub = getattr(config, block)
+    return getattr(sub, key) if key in sub.model_fields_set else None
+
+
+def _merge[T: BaseModel](base: T, override: BaseModel | None, model: type[T]) -> T:
+    """Overlay a partial override onto a fully-populated config block."""
+    if override is None:
+        return base
+    patch = {k: v for k, v in override.model_dump().items() if v is not None}
+    if not patch:
+        return base
+    return model(**{**base.model_dump(), **patch})

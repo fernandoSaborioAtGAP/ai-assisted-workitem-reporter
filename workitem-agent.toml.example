@@ -1,5 +1,5 @@
-# PBI Agent configuration template.
-# Copy to pbi-agent.toml and fill in your own values.
+# Work Item Agent configuration template.
+# Copy to workitem-agent.toml and fill in your own values.
 # PAT is read from the environment variable named in pat_env_var — never store it here.
 
 [azure_devops]
@@ -8,6 +8,10 @@ project        = "<your project name>"
 pat_env_var    = "ADO_PAT"                     # name of env var holding the PAT
 
 [defaults]
+# Work item type created when neither --type nor an MCP `type` argument is given.
+# Run `workitem-report --check --type <slug>` to verify a type against your project.
+work_item_type = "product_backlog_item"
+
 # Default area and iteration paths.
 # Use single-quoted TOML strings for paths with backslashes (no escaping needed).
 area_path      = '<area\path\here>'
@@ -59,5 +63,36 @@ api_key_env_var           = "ANTHROPIC_API_KEY"   # env var holding the Anthropi
 extraction_max_attempts = 2               # 1 initial attempt + 1 re-extraction with feedback
 
 [telemetry]
-path    = ""                              # empty = default (~/.local/state/pbi-agent/telemetry/YYYY-MM.jsonl)
+path    = ""                              # empty = default (~/.local/state/workitem-agent/telemetry/YYYY-MM.jsonl)
 enabled = true                            # set to false to disable telemetry recording entirely
+
+# ── Per-type overrides ───────────────────────────────────────────────────────
+# Optional. Every table and every key is optional; anything omitted inherits from
+# the global blocks above, then from the type's own spec defaults.
+#
+# Resolution order, highest first:
+#   --type / MCP `type`  >  [types.<slug>]  >  the blocks above
+#     >  witypes/<slug>/spec.toml [defaults]  >  built-in default
+#
+# [types.product_backlog_item]
+# area_path = '<area\path\for\PBIs>'
+# relations = [{ id = 123, relation = "parent" }]
+#
+# [types.product_backlog_item.title]
+# require_subtype_tag = true
+#
+# [types.product_backlog_item.duplicate_detection]
+# strong_match_threshold = 0.9        # partial overrides keep the other keys above
+#
+# [types.product_backlog_item.llm]
+# extractor_model = "claude-opus-4-7" # spend more on extraction for this type only
+#
+# ADO fields written with a fixed value on every create. Useful for fields the
+# process template marks required but that are not worth extracting — run
+# `workitem-report --check --type <slug>` to see which ones those are.
+# [types.product_backlog_item.constants]
+# "Microsoft.VSTS.Common.ValueArea" = "Business"
+#
+# Set enabled = false to make `--type <slug>` a clean error for this config.
+# [types.product_backlog_item]
+# enabled = false

@@ -19,10 +19,11 @@ import workitem_agent
 import workitem_agent.core as core
 from workitem_agent.ado.client import AdoClient
 from workitem_agent.ado.workitems import (
+    fetch_type_fields,
     validate_area_path,
     validate_iteration_path,
 )
-from workitem_agent.config import load_config
+from workitem_agent.config import load_config, resolve_type
 from workitem_agent.errors import (
     AdoAuthError,
     AdoNotFoundError,
@@ -30,9 +31,10 @@ from workitem_agent.errors import (
     WorkItemAgentError,
 )
 from workitem_agent.input_parser import parse_input
-from workitem_agent.models import AgentConfig, Draft, Relation
+from workitem_agent.models import AgentConfig, Draft, Relation, ResolvedTypeConfig
 from workitem_agent.relations import parse_relations_spec
 from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
+from workitem_agent.witypes import available_types
 
 
 def _env_with_legacy(name: str, legacy: str, default: str) -> str:
@@ -148,6 +150,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Search for existing related PBIs without creating one. "
             "INPUT may be a file, directory, or inline text query."
+        ),
+    )
+    parser.add_argument(
+        "--type",
+        dest="work_item_type",
+        metavar="TYPE",
+        choices=available_types(),
+        default=None,
+        help=(
+            "Work item type to create for this run. "
+            f"One of: {', '.join(available_types())}. "
+            "Defaults to [defaults].work_item_type in the config."
         ),
     )
     parser.add_argument(
@@ -362,8 +376,58 @@ def _write_report_file(
     return out_path
 
 
-async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list[str]:
-    """Run all ADO connectivity and path validation checks.
+async def _check_type_fields(client: AdoClient, tcfg: ResolvedTypeConfig) -> list[str]:
+    """Confirm every field the spec writes exists on the live ADO type.
+
+    The project's process template is customised, so a spec's ado_field names are
+    a claim about *this* project that only the API can settle. Reports two things:
+    fields the spec writes that the type does not have (an error — the create
+    would 400), and fields ADO marks alwaysRequired that the spec never sets (a
+    warning — ADO usually supplies a default, but not always).
+    """
+    spec = tcfg.spec
+    try:
+        live = await fetch_type_fields(client, spec.ado_name)
+    except AdoNotFoundError:
+        return [
+            f"work item type '{spec.ado_name}' does not exist in this project "
+            f"(required by --type {spec.slug})"
+        ]
+
+    errors: list[str] = []
+    written = {f.ado_field for f in spec.persisted_fields()} | set(tcfg.constants)
+    missing = sorted(name for name in written if name not in live)
+    if missing:
+        errors.append(
+            f"type '{spec.ado_name}' has no field(s) {', '.join(missing)} — "
+            f"the spec at witypes/{spec.slug}/spec.toml writes them"
+        )
+    else:
+        print(
+            f"  [OK] all {len(written)} spec field(s) exist on '{spec.ado_name}'",
+            file=sys.stderr,
+        )
+
+    unset_required = sorted(
+        name for name, always_required in live.items() if always_required and name not in written
+    )
+    if unset_required:
+        print(
+            f"  Note: '{spec.ado_name}' marks these required but the spec does not set them: "
+            f"{', '.join(unset_required)}. ADO applies its own defaults; set them under "
+            f"[types.{spec.slug}.constants] to be explicit.",
+            file=sys.stderr,
+        )
+    return errors
+
+
+async def _run_ado_checks(
+    cfg: AgentConfig, tcfg: ResolvedTypeConfig, recorder: TelemetryRecorder
+) -> list[str]:
+    """Run all ADO connectivity, path and work-item-type checks.
+
+    Paths come from the resolved type, so --check verifies the settings the
+    run would actually use rather than the global defaults.
 
     Returns a list of error messages (empty = all good).
     """
@@ -394,7 +458,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
     client = AdoClient(cfg.azure_devops.org_url, cfg.azure_devops.project, pat)
 
     # Validate area path
-    area_path = cfg.defaults.area_path
+    area_path = tcfg.area_path
     try:
         await validate_area_path(client, area_path)
         print(f"  [OK] area_path '{area_path}' exists", file=sys.stderr)
@@ -428,7 +492,7 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
         )
 
     # Validate iteration path
-    iteration_path = cfg.defaults.iteration_path
+    iteration_path = tcfg.iteration_path
     iter_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
     try:
         await validate_iteration_path(client, iteration_path)
@@ -451,28 +515,34 @@ async def _run_ado_checks(cfg: AgentConfig, recorder: TelemetryRecorder) -> list
             error_class="AdoNotFoundError",
         )
 
+    # Confirm the spec's field map matches this project's process template.
+    errors.extend(await _check_type_fields(client, tcfg))
+
     # Relation targets are not pre-validated; ADO rejects invalid links at create time.
 
     return errors
 
 
-def _cmd_check(config_path: Path | None) -> int:
-    """Validate config and ADO connectivity, return exit code."""
+def _cmd_check(config_path: Path | None, work_item_type: str | None = None) -> int:
+    """Validate config, ADO connectivity and the type's field map. Return exit code."""
     try:
         cfg = load_config(config_path)
+        tcfg = resolve_type(cfg, work_item_type)
     except ConfigError as exc:
-        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        print(f"workitem-report: configuration error\n  {exc}", file=sys.stderr)
         return 1
 
     org = cfg.azure_devops.org_url
     project = cfg.azure_devops.project
     print(f"Config OK  ({org} / {project})", file=sys.stderr)
+    print(f"Type       {tcfg.slug}  ->  ADO '{tcfg.ado_name}'", file=sys.stderr)
 
     invocation_id = str(uuid.uuid4())
     tel_path = resolve_telemetry_path(cfg.telemetry.path, cfg.telemetry.enabled)
     recorder = TelemetryRecorder(invocation_id, tel_path)
 
-    errors = asyncio.run(_run_ado_checks(cfg, recorder))
+    recorder.set_work_item_type(tcfg.slug)
+    errors = asyncio.run(_run_ado_checks(cfg, tcfg, recorder))
 
     if errors:
         for err in errors:
@@ -625,10 +695,14 @@ def _overrides_from_args(args: argparse.Namespace) -> dict[str, object] | None:
     configured defaults). An explicit ``--relations ""`` yields
     ``{"relations": []}``, which clears all links for the run.
     """
+    overrides: dict[str, object] = {}
     rels = getattr(args, "relations", None)
     if rels is not None:
-        return {"relations": rels}
-    return None
+        overrides["relations"] = rels
+    wit = getattr(args, "work_item_type", None)
+    if wit is not None:
+        overrides["work_item_type"] = wit
+    return overrides or None
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -845,7 +919,7 @@ def main() -> None:
     _setup_logging(debug=args.debug)
 
     if args.check:
-        sys.exit(_cmd_check(args.config))
+        sys.exit(_cmd_check(args.config, args.work_item_type))
 
     if args.search:
         sys.exit(_cmd_search(args))

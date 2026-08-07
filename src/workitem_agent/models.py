@@ -1,10 +1,12 @@
-"""Pydantic data models for pbi-agent."""
+"""Pydantic data models for workitem-agent."""
 
 from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 # ── Linter models (DESIGN §7.1) ──────────────────────────────────────────────
 
@@ -158,6 +160,9 @@ class AzureDevOpsConfig(BaseModel):
 
 
 class DefaultsConfig(BaseModel):
+    work_item_type: str = "product_backlog_item"
+    """Slug used when neither --type nor an MCP `type` argument is given."""
+
     area_path: str
     iteration_path: str
     relations: list[Relation] = Field(default_factory=list)
@@ -211,6 +216,84 @@ class ReportConfig(BaseModel):
     dir: str = "results"  # relative to the current working directory
 
 
+# ── Per-type overrides (DESIGN §4.2) ─────────────────────────────────────────
+#
+# Every field is optional with an explicit None sentinel meaning "no opinion,
+# inherit from the global block". Deliberately *not* pydantic's
+# `model_fields_set` introspection: the sentinel is visible in the type, trivial
+# to test, and survives round-tripping through a dict.
+
+
+class TitleOverride(BaseModel):
+    prepend: str | None = None
+    require_subtype_tag: bool | None = None
+
+
+class DuplicateDetectionOverride(BaseModel):
+    strong_match_threshold: float | None = None
+    weak_match_threshold: float | None = None
+    max_candidates: int | None = None
+
+
+class ExtractionOverride(BaseModel):
+    infer_tags: bool | None = None
+
+
+class LlmOverride(BaseModel):
+    extractor_model: str | None = None
+    description_quality_model: str | None = None
+    novelty_judge_model: str | None = None
+    extractor_max_tokens: int | None = None
+
+
+class TypeOverrideConfig(BaseModel):
+    """A `[types.<slug>]` table. Everything optional; absent means "inherit"."""
+
+    enabled: bool = True
+    area_path: str | None = None
+    iteration_path: str | None = None
+    relations: list[Relation] | None = None
+    dup_search_types: list[str] | None = None
+    constants: dict[str, str | int] | None = None
+    """ADO fields set to a fixed value on create, keyed by reference name."""
+
+    title: TitleOverride | None = None
+    duplicate_detection: DuplicateDetectionOverride | None = None
+    extraction: ExtractionOverride | None = None
+    llm: LlmOverride | None = None
+
+
+class ResolvedTypeConfig(BaseModel):
+    """Everything one run needs about its work item type, already resolved.
+
+    Produced by ``config.resolve_type``; never parsed from TOML. Downstream
+    stages read this instead of reaching into ``AgentConfig``, which is what
+    keeps "per type" confined to one function and one object rather than a slug
+    threaded through ten signatures.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    spec: WorkItemTypeSpec
+    area_path: str
+    iteration_path: str
+    relations: list[Relation] = Field(default_factory=list)
+    title: TitleConfig = Field(default_factory=TitleConfig)
+    duplicate_detection: DuplicateDetectionConfig = Field(default_factory=DuplicateDetectionConfig)
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
+    llm: LlmConfig = Field(default_factory=LlmConfig)
+    dup_search_types: list[str] = Field(default_factory=list)
+    constants: dict[str, str | int] = Field(default_factory=dict)
+
+    @property
+    def slug(self) -> str:
+        return self.spec.slug
+
+    @property
+    def ado_name(self) -> str:
+        return self.spec.ado_name
+
+
 class AgentConfig(BaseModel):
     azure_devops: AzureDevOpsConfig
     defaults: DefaultsConfig
@@ -222,3 +305,21 @@ class AgentConfig(BaseModel):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
+    types: dict[str, TypeOverrideConfig] = Field(default_factory=dict)
+
+    @field_validator("types")
+    @classmethod
+    def _reject_unknown_type_slugs(
+        cls, value: dict[str, TypeOverrideConfig]
+    ) -> dict[str, TypeOverrideConfig]:
+        """A `[types.buug]` typo must fail at startup, not be silently ignored."""
+        from workitem_agent.witypes import available_types
+
+        known = available_types()
+        unknown = sorted(set(value) - set(known))
+        if unknown:
+            raise ValueError(
+                f"unknown work item type(s) in [types]: {', '.join(unknown)}. "
+                f"Available types: {', '.join(known)}"
+            )
+        return value

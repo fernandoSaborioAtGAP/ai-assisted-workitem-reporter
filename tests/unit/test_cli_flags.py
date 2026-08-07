@@ -495,9 +495,44 @@ def test_relations_flag_invalid_id_exits_with_error(
 
 def test_overrides_from_args_maps_relations() -> None:
     rels = [Relation(id=1, relation="parent")]
-    assert _overrides_from_args(argparse.Namespace(relations=rels)) == {"relations": rels}
-    assert _overrides_from_args(argparse.Namespace(relations=[])) == {"relations": []}
-    assert _overrides_from_args(argparse.Namespace(relations=None)) is None
+    ns = argparse.Namespace
+    assert _overrides_from_args(ns(relations=rels, work_item_type=None)) == {"relations": rels}
+    assert _overrides_from_args(ns(relations=[], work_item_type=None)) == {"relations": []}
+    assert _overrides_from_args(ns(relations=None, work_item_type=None)) is None
+
+
+def test_overrides_from_args_maps_work_item_type() -> None:
+    ns = argparse.Namespace
+    assert _overrides_from_args(ns(relations=None, work_item_type="product_backlog_item")) == {
+        "work_item_type": "product_backlog_item"
+    }
+
+
+def test_overrides_from_args_carries_type_and_relations_together() -> None:
+    rels = [Relation(id=1, relation="parent")]
+    overrides = _overrides_from_args(
+        argparse.Namespace(relations=rels, work_item_type="product_backlog_item")
+    )
+    assert overrides == {"relations": rels, "work_item_type": "product_backlog_item"}
+
+
+def test_type_flag_offers_the_registry_as_choices() -> None:
+    """Choices come from the shipped specs, so a new type is selectable with no CLI edit."""
+    from workitem_agent.cli import _build_parser
+    from workitem_agent.witypes import available_types
+
+    action = next(a for a in _build_parser()._actions if a.dest == "work_item_type")
+    assert list(action.choices or []) == available_types()
+    assert action.default is None
+
+
+def test_unknown_type_is_rejected_by_argparse(capsys: pytest.CaptureFixture[str]) -> None:
+    from workitem_agent.cli import _build_parser
+
+    with pytest.raises(SystemExit) as exc:
+        _build_parser().parse_args(["--type", "no_such_type", "issue.md"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'no_such_type'" in capsys.readouterr().err
 
 
 def test_process_one_forwards_overrides_to_draft(

@@ -68,16 +68,20 @@ def _ctx() -> tuple[AgentConfig, TelemetryRecorder]:
 @mcp.tool()
 async def pbi_draft(
     input: str,
+    type: str | None = None,
     attachments: list[str] | None = None,
     overrides: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """Parse free-form input and extract a structured PBI draft.
+    """Parse free-form input and extract a structured work item draft.
 
     Returns a DraftResponse (status 'needs_info' or 'ready').
     When status is 'needs_info', read missing[].prompt, collect answers
     from the user, and call pbi_draft again with the accumulated text.
     When status is 'ready', show the draft to the user for confirmation
     before calling pbi_submit.
+
+    `type` selects the work item type to create — see the tool description for
+    the available values. Omit it to use the configured default.
 
     `overrides` replaces configured defaults for this call only. Currently the
     `relations` key is honored — it takes a list of {id, relation} entries, e.g.
@@ -86,13 +90,18 @@ async def pbi_draft(
     """
     config, recorder = _ctx()
     attachment_paths = [Path(a) for a in attachments] if attachments else None
+    # The explicit parameter wins over the same key in `overrides`: it is the
+    # documented way to pick a type, and it is what shows up in the tool schema.
+    effective = dict(overrides) if overrides else {}
+    if type is not None:
+        effective["work_item_type"] = type
     result = await anyio.to_thread.run_sync(
         lambda: core_draft(
             text_content=[input],
             attachment_paths=attachment_paths,
             config=config,
             recorder=recorder,
-            overrides=overrides,
+            overrides=effective or None,
         )
     )
     return result.model_dump()

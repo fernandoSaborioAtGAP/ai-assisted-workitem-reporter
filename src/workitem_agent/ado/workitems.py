@@ -51,6 +51,26 @@ async def validate_iteration_path(client: AdoClient, iteration_path: str) -> boo
     return True
 
 
+async def fetch_type_fields(client: AdoClient, ado_type: str) -> dict[str, bool]:
+    """Return {referenceName: alwaysRequired} for one work item type in this project.
+
+    The process template is customisable, so a type's field set is a property of
+    the project rather than something that can be read off Microsoft's docs.
+    Used by --check to confirm a spec's ado_fields actually exist before a run
+    discovers it as an HTTP 400 halfway through creating an item.
+    """
+    encoded = urllib.parse.quote(ado_type, safe="")
+    result = await client.get(f"_apis/wit/workitemtypes/{encoded}/fields")
+    from typing import cast
+
+    fields = cast(list[dict[str, object]], result.get("value", []))
+    return {
+        str(f["referenceName"]): bool(f.get("alwaysRequired", False))
+        for f in fields
+        if "referenceName" in f
+    }
+
+
 async def create_pbi(
     client: AdoClient,
     draft: Draft,
