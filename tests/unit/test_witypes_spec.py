@@ -26,8 +26,8 @@ WITYPES_DIR = Path(__file__).parents[2] / "src" / "workitem_agent" / "witypes"
 
 
 def test_registry_lists_the_shipped_types() -> None:
-    """Phase 1 ships only the PBI spec; later phases add to this list."""
-    assert available_types() == ["product_backlog_item"]
+    """Adding a type is a data change, so this list grows without any code moving."""
+    assert available_types() == ["bug", "product_backlog_item"]
 
 
 def test_common_is_not_a_type() -> None:

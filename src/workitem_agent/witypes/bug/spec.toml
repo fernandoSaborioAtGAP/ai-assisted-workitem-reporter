@@ -1,0 +1,83 @@
+# Bug — a defect report.
+#
+# Field facts here come from `workitem-report --check --type bug`, which reads
+# the live field set of THIS project. The process template is customised, so do
+# not reconcile this file against Microsoft's stock Scrum documentation; re-run
+# --check instead.
+#
+# Two things distinguish a Bug from a PBI:
+#   - repro steps are required, acceptance criteria are not. A defect is done
+#     when the steps no longer reproduce it, so criteria are a bonus rather than
+#     the definition of done.
+#   - Value Area and Severity are always required by the project. They carry
+#     server-side defaults, so a create would probably succeed without them, but
+#     "probably" is not a contract — they are set explicitly below.
+
+ado_name = "Bug"
+label    = "Bug"
+
+# Order is the JSON-patch order and the prompt's field-rule order.
+include = [
+  "title",
+  "description",
+  "repro_steps",
+  "system_info",
+  "acceptance_criteria",
+  "area_path",
+  "iteration_path",
+  "tags",
+]
+
+narrative_field = "description"
+title_field     = "title"
+
+dup_search_types = ["Bug"]
+
+[defaults]
+require_subtype_tag = true
+
+[constants]
+"Microsoft.VSTS.Common.ValueArea" = "Business"
+"Microsoft.VSTS.Common.Severity"  = "3 - Medium"
+
+[[fields]]
+name          = "repro_steps"
+kind          = "string_list"
+label         = "Repro steps"
+item_label    = "Step"
+ado_field     = "Microsoft.VSTS.TCM.ReproSteps"
+required      = true
+shaper        = "html_ul_li"
+preview_label = "Repro "
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "non_empty_list", message = "At least one reproduction step is required.", suggestion = "How would someone else reproduce this {label}? List the steps in the order they are performed." },
+  { rule = "min_words_each", n = 5, suggestion = "Each step must describe one concrete action in at least 5 words." },
+]
+
+[[fields]]
+name          = "system_info"
+kind          = "html"
+label         = "System info"
+ado_field     = "Microsoft.VSTS.TCM.SystemInfo"
+required      = false
+shaper        = "html"
+omit_if_empty = true
+rules         = []
+
+# Included but optional, and with the emptiness rule dropped: a defect that is
+# fully described by its repro steps needs no criteria to be actionable.
+[[fields]]
+name          = "acceptance_criteria"
+kind          = "string_list"
+label         = "Acceptance criteria"
+item_label    = "Criterion"
+ado_field     = "Microsoft.VSTS.Common.AcceptanceCriteria"
+required      = false
+shaper        = "html_ul_li"
+preview_label = "AC"
+omit_if_empty = true
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "min_words_each", n = 5, suggestion = "Each criterion must describe a testable condition in at least 5 words." },
+]
