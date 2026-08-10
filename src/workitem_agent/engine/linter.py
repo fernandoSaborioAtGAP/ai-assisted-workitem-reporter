@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from workitem_agent.models import Draft, LinterFinding, LinterResult
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 # ── Compiled patterns ─────────────────────────────────────────────────────────
 
@@ -55,37 +56,37 @@ def _snippet(text: str, match: re.Match[str]) -> str:
     return text[start:end][:120]
 
 
-def lint(draft: Draft) -> LinterResult:
+def lint(draft: Draft, spec: WorkItemTypeSpec) -> LinterResult:
     """Check draft for known LLM failure modes. Returns LinterResult.
 
-    Deterministic — no LLM calls, no network. See DESIGN §7.1.
+    Deterministic — no LLM calls, no network. The deny-list rules below are
+    genuinely type-independent and stay non-configurable; the spec supplies only
+    the *field set* they run over, plus which fields are required and which
+    declare ``no_duplicate_items``. See DESIGN §7.1.
     """
     findings: list[LinterFinding] = []
 
     def add(field: str, rule: str, snippet: str) -> None:
         findings.append(LinterFinding(field=field, rule=rule, snippet=snippet[:120]))
 
-    # Build flat list of (field_name, text_value) for multi-field passes
-    scalar: list[tuple[str, str]] = [
-        ("title", draft.title),
-        ("description", draft.description),
-    ]
-    listed: list[tuple[str, str]] = [
-        ("acceptance_criteria", item) for item in draft.acceptance_criteria
-    ] + [("tags", tag) for tag in draft.tags]
-    all_pairs = scalar + listed
+    # One (field name, text) pair per scalar field and per list element.
+    all_pairs = spec.text_pairs(draft.get)
 
     # ── Rule: empty / whitespace-only required fields ─────────────────────────
-    for name, value in [("title", draft.title), ("description", draft.description)]:
-        if not value or not value.strip():
-            add(name, "empty_required_field", repr(value))
-
-    if not draft.acceptance_criteria:
-        add("acceptance_criteria", "empty_required_field", "[]")
-    else:
-        for item in draft.acceptance_criteria:
-            if not item or not item.strip():
-                add("acceptance_criteria", "empty_required_field", repr(item))
+    for spec_field in spec.fields:
+        if not spec_field.required or not spec_field.lintable:
+            continue
+        value = draft.get(spec_field.name)
+        if spec_field.is_list():
+            items = value if isinstance(value, list) else []
+            if not items:
+                add(spec_field.name, "empty_required_field", "[]")
+            else:
+                for item in items:
+                    if not item or not str(item).strip():
+                        add(spec_field.name, "empty_required_field", repr(item))
+        elif not value or not str(value).strip():
+            add(spec_field.name, "empty_required_field", repr(value))
 
     # ── Rule: literal placeholder tokens ─────────────────────────────────────
     for field, text in all_pairs:
@@ -118,14 +119,18 @@ def lint(draft: Draft) -> LinterResult:
         if _FENCE_START_RE.match(text.strip()):
             add(field, "prompt_leakage", text.strip()[:40])
 
-    # ── Rule: duplicated acceptance criteria ─────────────────────────────────
-    seen: set[str] = set()
-    for criterion in draft.acceptance_criteria:
-        key = criterion.strip()
-        if key in seen:
-            add("acceptance_criteria", "duplicated_criterion", key[:120])
-        else:
-            seen.add(key)
+    # ── Rule: duplicated items in a list field that declares it ──────────────
+    for spec_field in spec.fields:
+        if "no_duplicate_items" not in spec_field.lint:
+            continue
+        value = draft.get(spec_field.name)
+        seen: set[str] = set()
+        for item in value if isinstance(value, list) else []:
+            key = str(item).strip()
+            if key in seen:
+                add(spec_field.name, "duplicated_item", key[:120])
+            else:
+                seen.add(key)
 
     # ── Rule: control characters and replacement glyphs ──────────────────────
     for field, text in all_pairs:

@@ -8,6 +8,11 @@
 # Emptiness is expressed as rules (non_empty_list / non_empty_string / min_chars)
 # rather than derived from `required`, so each field has exactly one message for
 # being empty. `required` drives the extractor tool schema and the linter.
+#
+# Rule ORDER matters: within a field, the first rule that produces an *error*
+# stops the rest of that field's rules. Put the size/emptiness gate first, so a
+# three-character title reports only that, instead of also complaining about the
+# subtype tag it could not possibly have. Warnings never stop anything.
 
 [fields.title]
 kind          = "string"

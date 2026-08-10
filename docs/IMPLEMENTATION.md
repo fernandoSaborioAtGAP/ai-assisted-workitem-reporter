@@ -19,7 +19,7 @@ This document specifies *how* the Work Item Agent is built. Business logic, conv
 | Phase 1 — Type-spec layer | ✅ Done | Loadable but unwired |
 | Phase 2 — Config resolution + `--type` | ✅ Done | |
 | Phase 3A — Spec-drive the draft side | ✅ Done | Composed PBI prompt is byte-identical to the frozen `extract.md` |
-| Phase 3B — Spec-drive validate/lint/create/WIQL | ⬜ Not started | **Parity gate** |
+| Phase 3B — Spec-drive validate/lint/create/WIQL | ✅ Done | **Parity gate** — goldens captured from `48f28050` in `tests/fixtures/golden/` |
 | Phase 4 — Bug | ⬜ Not started | |
 | Phase 5 — Feature | ⬜ Not started | |
 | Phase 6 — Cross-type duplicate awareness | ⬜ Not started | |

@@ -153,7 +153,8 @@ async def test_pbi_submit_created_shape():
 
     response = SubmitResponseCreated(
         status="created",
-        pbi_id=791987,
+        work_item_type="product_backlog_item",
+        work_item_id=791987,
         url="https://dev.azure.com/org/proj/_workitems/edit/791987",
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )
@@ -171,7 +172,8 @@ async def test_pbi_submit_appended_shape():
 
     response = SubmitResponseAppended(
         status="duplicate_appended",
-        pbi_id=787869,
+        work_item_type="product_backlog_item",
+        work_item_id=787869,
         url="https://dev.azure.com/org/proj/_workitems/edit/787869",
         similarity=0.91,
         comment_added="New occurrence: also crashes on network timeout",
@@ -190,7 +192,8 @@ async def test_pbi_submit_no_action_shape():
 
     response = SubmitResponseNoAction(
         status="duplicate_no_new_info",
-        pbi_id=787869,
+        work_item_type="product_backlog_item",
+        work_item_id=787869,
         url="https://dev.azure.com/org/proj/_workitems/edit/787869",
         similarity=0.93,
         reason="All information already documented in the existing PBI.",
@@ -214,7 +217,8 @@ async def test_pbi_submit_accepts_draft_response_dict():
 
     response = SubmitResponseCreated(
         status="created",
-        pbi_id=791987,
+        work_item_type="product_backlog_item",
+        work_item_id=791987,
         url="https://dev.azure.com/org/proj/_workitems/edit/791987",
         title="[Elekta-Mosaiq][Zero Stubs] Login crash",
     )

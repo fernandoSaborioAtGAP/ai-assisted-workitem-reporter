@@ -14,11 +14,29 @@ def test_build_with_keywords() -> None:
 
 
 def test_build_no_keywords() -> None:
-    q = build_keyword_query("MyProj", "MyProj\\Area", [])
+    q = build_keyword_query("MyProj", "MyProj\\Area", [], ["Product Backlog Item"])
     assert "CONTAINS" not in q
     assert "AND (" not in q
-    assert "Product Backlog Item" in q
+    assert "[System.WorkItemType] IN ('Product Backlog Item')" in q
     assert "MyProj\\Area" in q
+
+
+def test_build_multiple_types_become_an_in_clause() -> None:
+    q = build_keyword_query("MyProj", "MyProj\\Area", [], ["Bug", "Product Backlog Item"])
+    assert "[System.WorkItemType] IN ('Bug', 'Product Backlog Item')" in q
+
+
+def test_build_omits_the_type_clause_when_no_types_are_given() -> None:
+    """``IN ()`` is a WIQL syntax error, so an empty list must drop the clause."""
+    for types in ([], None):
+        q = build_keyword_query("MyProj", "MyProj\\Area", ["crash"], types)
+        assert "System.WorkItemType" not in q
+        assert "IN ()" not in q
+
+
+def test_build_escapes_quotes_in_type_names() -> None:
+    q = build_keyword_query("MyProj", "MyProj\\Area", [], ["O'Brien Type"])
+    assert "IN ('O''Brien Type')" in q
 
 
 def test_single_quote_escaping() -> None:

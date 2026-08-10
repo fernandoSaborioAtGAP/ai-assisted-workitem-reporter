@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 from tests.conftest import make_draft
-from workitem_agent.engine.linter import lint
-from workitem_agent.models import Draft
+from workitem_agent.engine.linter import lint as _lint_impl
+from workitem_agent.models import Draft, LinterResult
+from workitem_agent.witypes import load_spec
+
+PBI_SPEC = load_spec("product_backlog_item")
+
+
+def lint(draft: Draft) -> LinterResult:
+    """Every test here lints a PBI, so bind the spec once rather than at 30 call sites."""
+    return _lint_impl(draft, PBI_SPEC)
 
 
 def _make_draft(**overrides: object) -> Draft:
@@ -173,21 +181,21 @@ def test_lint_prompt_leakage_code_fence_entire_field() -> None:
     assert any(f.rule == "prompt_leakage" for f in result.findings)
 
 
-# ── duplicated_criterion ──────────────────────────────────────────────────────
+# ── duplicated_item ──────────────────────────────────────────────────────
 
 
 def test_lint_duplicate_criteria() -> None:
     criterion = "The user can log in with valid credentials successfully"
     result = lint(_make_draft(acceptance_criteria=[criterion, criterion]))
     assert not result.ok
-    assert any(f.rule == "duplicated_criterion" for f in result.findings)
+    assert any(f.rule == "duplicated_item" for f in result.findings)
 
 
 def test_lint_duplicate_criteria_after_strip() -> None:
     criterion = "The user can log in with valid credentials successfully"
     result = lint(_make_draft(acceptance_criteria=[criterion, criterion + "  "]))
     assert not result.ok
-    assert any(f.rule == "duplicated_criterion" for f in result.findings)
+    assert any(f.rule == "duplicated_item" for f in result.findings)
 
 
 def test_lint_distinct_criteria_do_not_trigger() -> None:

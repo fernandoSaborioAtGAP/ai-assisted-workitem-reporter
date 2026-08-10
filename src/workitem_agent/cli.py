@@ -233,22 +233,23 @@ def _print_submit_result(item: dict[str, Any]) -> None:
     """Print human-readable submit outcome to stdout."""
     outcome = item["outcome"]
     resp = item["response"] or {}
+    label = item.get("type_label") or "work item"
     if outcome == "created":
-        print(f"✓ Created PBI #{item['pbi_id']}")
+        print(f"✓ Created {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
         print(f"  Title: {resp.get('title', '')}")
         weak = resp.get("weak_matches", [])
         if weak:
-            print("  Similar existing PBIs found:")
+            print("  Similar existing work items found:")
             for m in weak:
                 print(f"    #{m['id']} (score {m['similarity']:.2f}): {m['title']}")
                 print(f"    {m['url']}")
     elif outcome == "appended":
-        print(f"✓ Appended to existing PBI #{item['pbi_id']}")
+        print(f"✓ Appended to existing {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
         print(f"  New info added: {resp.get('comment_added', '')}")
     else:  # no-op
-        print(f"— No action taken (duplicate of PBI #{item['pbi_id']})")
+        print(f"— No action taken (duplicate of {label} #{item['work_item_id']})")
         print(f"  {item['url']}")
         print(f"  Reason: {resp.get('reason', '')}")
 
@@ -256,12 +257,12 @@ def _print_submit_result(item: dict[str, Any]) -> None:
 def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
     """Derive display fields for one result, shared by the terminal table and report file.
 
-    Returns: source, outcome, pbi_id (int|None), url (str|None),
-             pbi_display ("#123" | "—"), title, details.
+    Returns: source, outcome, work_item_id (int|None), url (str|None),
+             id_display ("#123" | "—"), type_label, title, details.
     """
     outcome = item["outcome"]
     source = Path(item["path"]).name
-    pbi_id = item["pbi_id"]
+    work_item_id = item["work_item_id"]
     resp = item["response"] or {}
 
     if outcome == "failed":
@@ -284,9 +285,10 @@ def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "source": source,
         "outcome": outcome,
-        "pbi_id": pbi_id,
+        "work_item_id": work_item_id,
+        "type_label": item.get("type_label") or "—",
         "url": item.get("url"),
-        "pbi_display": f"#{pbi_id}" if pbi_id is not None else "—",
+        "id_display": f"#{work_item_id}" if work_item_id is not None else "—",
         "title": title,
         "details": details,
     }
@@ -329,7 +331,7 @@ def _print_batch_report(results: list[dict[str, Any]]) -> None:
         title = _trunc(title, col_title)
         print(
             f"{source:<{col_source}}  {f['outcome']:<{col_outcome}}  "
-            f"{f['pbi_display']:<{col_id}}  {title}"
+            f"{f['id_display']:<{col_id}}  {title}"
         )
 
     print(sep)
@@ -379,12 +381,12 @@ def _write_report_file(
     ]
     for item in results:
         f = _row_fields(item)
-        if f["url"] and f["pbi_id"] is not None:
-            pbi_md = f"[#{f['pbi_id']}]({f['url']})"
+        if f["url"] and f["work_item_id"] is not None:
+            id_md = f"[#{f['work_item_id']}]({f['url']})"
         else:
-            pbi_md = f["pbi_display"]
+            id_md = f["id_display"]
         lines.append(
-            f"| {_md_cell(f['source'])} | {f['outcome']} | {pbi_md} "
+            f"| {_md_cell(f['source'])} | {f['outcome']} | {id_md} "
             f"| {_md_cell(f['title'])} | {_md_cell(f['details'])} |"
         )
     lines += ["", _summary_line(results), ""]
@@ -585,7 +587,8 @@ def _process_one(
     Returns a result dict:
         path       — str of input_path
         outcome    — "created" | "appended" | "no-op" | "dry-run" | "failed"
-        pbi_id     — int | None
+        work_item_id — int | None
+        type_label   — str | None (short label of the created type, e.g. "PBI")
         url        — str | None
         error      — str | None (human-readable failure reason)
         needs_info — dict | None (structured needs_info payload for non-interactive failures)
@@ -596,7 +599,8 @@ def _process_one(
     _fail: dict[str, Any] = {
         "path": path_str,
         "outcome": "failed",
-        "pbi_id": None,
+        "work_item_id": None,
+        "type_label": None,
         "url": None,
         "error": None,
         "needs_info": None,
@@ -666,15 +670,19 @@ def _process_one(
 
     assert draft_response.draft is not None
 
+    # Resolved once and reused: preview labels, the dry-run row, and the submit
+    # row all describe the same type, and resolve_type is not free.
+    spec = resolve_type(cfg, draft_response.draft.work_item_type).spec
+
     if show_preview:
-        preview_spec = resolve_type(cfg, draft_response.draft.work_item_type).spec
-        _print_preview(draft_response.draft, preview_spec, attachment_paths=pending_attachments)
+        _print_preview(draft_response.draft, spec, attachment_paths=pending_attachments)
 
     if dry_run:
         return {
             "path": path_str,
             "outcome": "dry-run",
-            "pbi_id": None,
+            "work_item_id": None,
+            "type_label": spec.label,
             "url": None,
             "error": None,
             "needs_info": None,
@@ -697,7 +705,8 @@ def _process_one(
     return {
         "path": path_str,
         "outcome": outcome,
-        "pbi_id": result.pbi_id,
+        "work_item_id": result.work_item_id,
+        "type_label": spec.label,
         "url": result.url,
         "error": None,
         "needs_info": None,

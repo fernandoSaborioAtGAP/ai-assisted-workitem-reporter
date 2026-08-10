@@ -1,0 +1,292 @@
+{
+  "_source": "ai-assisted-pbi-reporter @ 48f28050",
+  "create": {
+    "path": "_apis/wit/workitems/$Product%20Backlog%20Item",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/fields/System.Title",
+        "value": "[Elekta-Mosaiq] [Zero Stubs] Login page crashes on empty password"
+      },
+      {
+        "op": "add",
+        "path": "/fields/System.Description",
+        "value": "<h3>In plain terms</h3><p>The login page crashes when submitting an empty password field. Expected: a validation error. Actual: a 500 error page.</p>"
+      },
+      {
+        "op": "add",
+        "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria",
+        "value": "<ul><li>The user sees a validation error when submitting an empty password</li><li>The server returns a 400 response for missing password field</li></ul>"
+      },
+      {
+        "op": "add",
+        "path": "/fields/System.AreaPath",
+        "value": "TestProject\\MyArea"
+      },
+      {
+        "op": "add",
+        "path": "/fields/System.IterationPath",
+        "value": "TestProject"
+      },
+      {
+        "op": "add",
+        "path": "/fields/System.Tags",
+        "value": "login; crash"
+      },
+      {
+        "op": "add",
+        "path": "/relations/-",
+        "value": {
+          "rel": "System.LinkTypes.Hierarchy-Reverse",
+          "url": "https://dev.azure.com/test/_apis/wit/workItems/760879"
+        }
+      },
+      {
+        "op": "add",
+        "path": "/relations/-",
+        "value": {
+          "rel": "System.LinkTypes.Related",
+          "url": "https://dev.azure.com/test/_apis/wit/workItems/1"
+        }
+      },
+      {
+        "op": "add",
+        "path": "/relations/-",
+        "value": {
+          "rel": "AttachedFile",
+          "url": "https://dev.azure.com/test/_apis/wit/attachments/abc",
+          "attributes": {
+            "comment": ""
+          }
+        }
+      }
+    ]
+  },
+  "wiql": {
+    "with_keywords": "SELECT [System.Id], [System.Title]\nFROM WorkItems\nWHERE [System.TeamProject] = @project\n  AND [System.WorkItemType] = 'Product Backlog Item'\n  AND [System.AreaPath] UNDER 'TestProject\\MyArea'\n  AND ([System.Title] CONTAINS 'login' OR [System.Title] CONTAINS 'crash' OR [System.Title] CONTAINS 'o''brien')\nORDER BY [System.ChangedDate] DESC",
+    "no_keywords": "SELECT [System.Id], [System.Title]\nFROM WorkItems\nWHERE [System.TeamProject] = @project\n  AND [System.WorkItemType] = 'Product Backlog Item'\n  AND [System.AreaPath] UNDER 'TestProject\\MyArea'\nORDER BY [System.ChangedDate] DESC",
+    "quoted_area": "SELECT [System.Id], [System.Title]\nFROM WorkItems\nWHERE [System.TeamProject] = @project\n  AND [System.WorkItemType] = 'Product Backlog Item'\n  AND [System.AreaPath] UNDER 'Proj\\O''Brien'\n  AND ([System.Title] CONTAINS 'x')\nORDER BY [System.ChangedDate] DESC"
+  },
+  "validator": [
+    {
+      "name": "all_good",
+      "ok": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "title_too_short",
+      "ok": false,
+      "errors": [
+        {
+          "field": "title",
+          "message": "Title must be 10-255 characters (got 3)",
+          "suggestion": "Short title needed. If you want a sub-type tag like [Zero Stubs], include it."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "title_too_long",
+      "ok": false,
+      "errors": [
+        {
+          "field": "title",
+          "message": "Title must be 10-255 characters (got 289)",
+          "suggestion": "Short title needed. If you want a sub-type tag like [Zero Stubs], include it."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "title_missing_subtype_tag",
+      "ok": false,
+      "errors": [
+        {
+          "field": "title",
+          "message": "Title must contain a subtype tag after the prepend, e.g. [Zero Stubs] description of issue",
+          "suggestion": "Short title needed. If you want a sub-type tag like [Zero Stubs], include it."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "title_tag_but_no_text",
+      "ok": false,
+      "errors": [
+        {
+          "field": "title",
+          "message": "Title must contain a subtype tag after the prepend, e.g. [Zero Stubs] description of issue",
+          "suggestion": "Short title needed. If you want a sub-type tag like [Zero Stubs], include it."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "title_missing_tag_but_not_required",
+      "ok": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "title_no_prepend_but_tagged",
+      "ok": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "description_too_short",
+      "ok": false,
+      "errors": [
+        {
+          "field": "description",
+          "message": "Description must be at least 50 characters (got 14)",
+          "suggestion": "Provide a more complete description of the issue."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "description_no_plain_terms_opener",
+      "ok": true,
+      "errors": [],
+      "warnings": [
+        {
+          "field": "description",
+          "message": "Description does not open with a plain-language 'In plain terms' section (not blocking; submitted as-is).",
+          "suggestion": "Add an <h3>In plain terms</h3> heading plus one 2-4 sentence paragraph at the top of the description, describing the problem and its cause without code identifiers or file references."
+        }
+      ]
+    },
+    {
+      "name": "description_quality_flags_missing_aspects",
+      "ok": false,
+      "errors": [
+        {
+          "field": "description",
+          "message": "Description is missing: expected vs actual",
+          "suggestion": "What did you expect?"
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "acceptance_criteria_empty",
+      "ok": false,
+      "errors": [
+        {
+          "field": "acceptance_criteria",
+          "message": "At least one acceptance criterion is required.",
+          "suggestion": "What needs to be true for this PBI to be considered done? List one or more criteria."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "acceptance_criteria_short_item",
+      "ok": false,
+      "errors": [
+        {
+          "field": "acceptance_criteria",
+          "message": "Criterion 1 has fewer than 5 words: 'Too short'",
+          "suggestion": "Each criterion must describe a testable condition in at least 5 words."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "acceptance_criteria_one_short_one_ok",
+      "ok": false,
+      "errors": [
+        {
+          "field": "acceptance_criteria",
+          "message": "Criterion 1 has fewer than 5 words: 'Works fine'",
+          "suggestion": "Each criterion must describe a testable condition in at least 5 words."
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "area_path_blank",
+      "ok": false,
+      "errors": [
+        {
+          "field": "area_path",
+          "message": "area_path is required",
+          "suggestion": null
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "iteration_path_blank",
+      "ok": false,
+      "errors": [
+        {
+          "field": "iteration_path",
+          "message": "iteration_path is required",
+          "suggestion": null
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "name": "tag_too_long",
+      "ok": true,
+      "errors": [],
+      "warnings": [
+        {
+          "field": "tags",
+          "message": "Tag 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' is too long or contains invalid characters (max 40, alphanumeric + spaces only)",
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "name": "tag_bad_charset",
+      "ok": true,
+      "errors": [],
+      "warnings": [
+        {
+          "field": "tags",
+          "message": "Tag 'has-a-hyphen' is too long or contains invalid characters (max 40, alphanumeric + spaces only)",
+          "suggestion": null
+        }
+      ]
+    },
+    {
+      "name": "tags_ok",
+      "ok": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "everything_wrong_at_once",
+      "ok": false,
+      "errors": [
+        {
+          "field": "title",
+          "message": "Title must be 10-255 characters (got 3)",
+          "suggestion": "Short title needed. If you want a sub-type tag like [Zero Stubs], include it."
+        },
+        {
+          "field": "description",
+          "message": "Description must be at least 50 characters (got 8)",
+          "suggestion": "Provide a more complete description of the issue."
+        },
+        {
+          "field": "acceptance_criteria",
+          "message": "At least one acceptance criterion is required.",
+          "suggestion": "What needs to be true for this PBI to be considered done? List one or more criteria."
+        }
+      ],
+      "warnings": [
+        {
+          "field": "tags",
+          "message": "Tag 'a-b' is too long or contains invalid characters (max 40, alphanumeric + spaces only)",
+          "suggestion": null
+        }
+      ]
+    }
+  ]
+}

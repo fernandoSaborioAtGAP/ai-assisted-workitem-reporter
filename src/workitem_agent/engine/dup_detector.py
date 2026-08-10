@@ -76,8 +76,12 @@ def find_duplicates(
     org_url: str,
     project: str,
     recorder: TelemetryRecorder,
+    work_item_types: list[str] | None = None,
 ) -> DupResult:
-    """Run two-stage duplicate detection against existing PBIs.
+    """Run two-stage duplicate detection against existing work items.
+
+    ``work_item_types`` holds ADO type names to search; omitting it searches
+    every type under the area path.
 
     Returns a DupResult with:
       - weak_matches: 0.65 ≤ similarity < 0.85, sorted descending
@@ -88,7 +92,7 @@ def find_duplicates(
 
     # Stage 1: lexical pre-filter
     keywords = extract_keywords(draft.title, draft.description)
-    wiql = build_keyword_query(project, area_path, keywords)
+    wiql = build_keyword_query(project, area_path, keywords, work_item_types)
     work_items: list[dict[str, Any]]
     work_items, candidate_ids = asyncio.run(_fetch_candidates(client, wiql, config.max_candidates))
     logger.info("Lexical pre-filter returned %d candidate(s)", len(candidate_ids))

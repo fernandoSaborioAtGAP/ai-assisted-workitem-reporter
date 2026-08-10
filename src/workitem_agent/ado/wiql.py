@@ -115,22 +115,33 @@ def build_keyword_query(
     project: str,
     area_path: str,
     keywords: list[str],
+    work_item_types: list[str] | None = None,
 ) -> str:
-    """Build a WIQL query that matches PBIs whose title contains the given keywords.
+    """Build a WIQL query matching work items whose title contains the keywords.
 
-    When keywords is empty, returns all PBIs under the area path (no text filter).
-    Single-quotes in values are escaped by doubling per WIQL convention.
-    System.Description is an HTML field and does not support CONTAINS in WIQL;
-    description similarity is handled by the semantic ranking stage instead.
-    Result-count limiting is done via the $top REST parameter in run_wiql_query.
+    ``work_item_types`` holds ADO type names ("Bug", "Product Backlog Item") and
+    becomes an ``IN (...)`` clause. An empty or omitted list drops the clause
+    entirely rather than emitting ``IN ()``, which is a WIQL syntax error.
+
+    When keywords is empty, returns everything under the area path (no text
+    filter). Single-quotes in values are escaped by doubling per WIQL
+    convention. System.Description is an HTML field and does not support
+    CONTAINS in WIQL; description similarity is handled by the semantic ranking
+    stage instead. Result-count limiting is done via the $top REST parameter in
+    run_wiql_query.
     """
     escaped_area = area_path.replace("'", "''")
+
+    type_clause = ""
+    if work_item_types:
+        names = ", ".join(f"'{name.replace(chr(39), chr(39) * 2)}'" for name in work_item_types)
+        type_clause = f"  AND [System.WorkItemType] IN ({names})\n"
 
     base = (
         "SELECT [System.Id], [System.Title]\n"
         "FROM WorkItems\n"
         "WHERE [System.TeamProject] = @project\n"
-        "  AND [System.WorkItemType] = 'Product Backlog Item'\n"
+        f"{type_clause}"
         f"  AND [System.AreaPath] UNDER '{escaped_area}'"
     )
 

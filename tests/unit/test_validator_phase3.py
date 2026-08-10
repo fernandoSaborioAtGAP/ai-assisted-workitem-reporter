@@ -8,13 +8,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import make_config, make_draft
-from workitem_agent.engine.validator import _has_plain_terms_opening, validate
+from tests.conftest import make_draft, make_tcfg
+from workitem_agent.engine.rules import has_plain_terms_opening
+from workitem_agent.engine.validator import validate
 from workitem_agent.errors import LLMError
 from workitem_agent.models import (
-    AgentConfig,
     DescriptionQualityResult,
     Draft,
+    ResolvedTypeConfig,
 )
 from workitem_agent.telemetry import TelemetryRecorder
 
@@ -28,12 +29,12 @@ _DESC_NO_OPENER = (
 _LONG_DESC = "<h3>In plain terms</h3>" + _DESC_NO_OPENER
 
 
-def _make_config(
+def _make_tcfg(
     *,
     require_subtype_tag: bool = True,
     prepend: str = "[Elekta-Mosaiq] [Test PBI] [Ignore]",
-) -> AgentConfig:
-    return make_config(
+) -> ResolvedTypeConfig:
+    return make_tcfg(
         org_url="https://dev.azure.com/test",
         project="TestProject",
         area_path=r"TestProject\MyArea",
@@ -67,9 +68,6 @@ def _make_recorder(tmp_path: Path) -> TelemetryRecorder:
 
 def _ok_quality() -> DescriptionQualityResult:
     return DescriptionQualityResult(
-        covers_what=True,
-        covers_where=True,
-        covers_expected_vs_actual=True,
         missing_aspects=[],
         suggested_prompt="",
     )
@@ -79,9 +77,6 @@ def _missing_quality(
     missing: list[str], prompt: str = "What happened?"
 ) -> DescriptionQualityResult:
     return DescriptionQualityResult(
-        covers_what=True,
-        covers_where=True,
-        covers_expected_vs_actual=False,
         missing_aspects=missing,
         suggested_prompt=prompt,
     )
@@ -95,7 +90,7 @@ def test_validate_clean_draft_passes(mock_dq: MagicMock, tmp_path: Path) -> None
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -111,7 +106,7 @@ def test_validate_title_too_short(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(title="Too short"),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -124,7 +119,7 @@ def test_validate_title_too_long(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(title="A" * 256),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -140,7 +135,7 @@ def test_validate_title_missing_subtype_tag(mock_dq: MagicMock, tmp_path: Path) 
         _make_draft(
             title="[Elekta-Mosaiq] [Test PBI] [Ignore] Login page crashes without any subtype tag"
         ),
-        config=_make_config(require_subtype_tag=True),
+        tcfg=_make_tcfg(require_subtype_tag=True),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -158,7 +153,7 @@ def test_validate_title_subtype_tag_satisfied(mock_dq: MagicMock, tmp_path: Path
                 "Login page crashes on empty password"
             )
         ),
-        config=_make_config(require_subtype_tag=True),
+        tcfg=_make_tcfg(require_subtype_tag=True),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -170,7 +165,7 @@ def test_validate_title_no_subtype_required_passes(mock_dq: MagicMock, tmp_path:
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(title="[Elekta-Mosaiq] Login page crashes on empty password submission"),
-        config=_make_config(require_subtype_tag=False),
+        tcfg=_make_tcfg(require_subtype_tag=False),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -185,7 +180,7 @@ def test_validate_description_too_short(mock_dq: MagicMock, tmp_path: Path) -> N
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(description="<p>Short.</p>"),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -204,7 +199,7 @@ def test_validate_description_quality_missing_aspects_is_error(
     )
     result = validate(
         _make_draft(),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -222,7 +217,7 @@ def test_validate_description_quality_llm_error_degrades_gracefully(
     mock_dq.side_effect = LLMError("connection timeout")
     result = validate(
         _make_draft(),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -241,7 +236,7 @@ def test_plain_terms_missing_is_warning_not_error(mock_dq: MagicMock, tmp_path: 
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(description=_DESC_NO_OPENER),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -255,7 +250,7 @@ def test_plain_terms_present_produces_no_warning(mock_dq: MagicMock, tmp_path: P
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -276,14 +271,14 @@ def test_plain_terms_present_produces_no_warning(mock_dq: MagicMock, tmp_path: P
     ],
 )
 def test_plain_terms_heading_variants_accepted(description: str) -> None:
-    assert _has_plain_terms_opening(description)
+    assert has_plain_terms_opening(description)
 
 
 def test_plain_terms_late_mention_still_warns() -> None:
     """The 400-char window is intentional: a mention far down is not an opener."""
     description = "<p>" + ("Filler sentence about the crash. " * 30) + "in plain terms</p>"
     assert len(description) > 400
-    assert not _has_plain_terms_opening(description)
+    assert not has_plain_terms_opening(description)
 
 
 # ── acceptance_criteria rules ─────────────────────────────────────────────────
@@ -294,7 +289,7 @@ def test_validate_empty_acceptance_criteria(mock_dq: MagicMock, tmp_path: Path) 
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(acceptance_criteria=[]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -307,7 +302,7 @@ def test_validate_criterion_too_few_words(mock_dq: MagicMock, tmp_path: Path) ->
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(acceptance_criteria=["Works correctly"]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -320,7 +315,7 @@ def test_validate_criterion_exactly_five_words_passes(mock_dq: MagicMock, tmp_pa
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(acceptance_criteria=["Login works with valid password"]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -335,7 +330,7 @@ def test_validate_tag_too_long_is_warning(mock_dq: MagicMock, tmp_path: Path) ->
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(tags=["a" * 41]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -349,7 +344,7 @@ def test_validate_tag_invalid_chars_is_warning(mock_dq: MagicMock, tmp_path: Pat
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(tags=["login@system"]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -362,7 +357,7 @@ def test_validate_valid_tags_pass(mock_dq: MagicMock, tmp_path: Path) -> None:
     mock_dq.return_value = _ok_quality()
     result = validate(
         _make_draft(tags=["login", "Zero Stubs", "performance"]),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         recorder=_make_recorder(tmp_path),
     )
@@ -383,7 +378,7 @@ def test_validate_writes_validate_telemetry(mock_dq: MagicMock, tmp_path: Path) 
 
     validate(
         _make_draft(),
-        config=_make_config(),
+        tcfg=_make_tcfg(),
         api_key="test-key",
         attempt=2,
         recorder=recorder,

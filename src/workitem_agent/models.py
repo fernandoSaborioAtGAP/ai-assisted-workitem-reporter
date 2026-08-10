@@ -26,9 +26,15 @@ class LinterResult(BaseModel):
 
 
 class DescriptionQualityResult(BaseModel):
-    covers_what: bool
-    covers_where: bool
-    covers_expected_vs_actual: bool
+    """The judge's verdict — only what the validator acts on.
+
+    The prompt still asks the model to reason through per-aspect coverage
+    booleans, which improves the ``missing_aspects`` it lands on, but those
+    booleans are read by nothing and are not modelled here: they are worded for
+    a defect report ("expected vs actual") and would be wrong for a Feature,
+    whose prompt names its own aspects.
+    """
+
     missing_aspects: list[str] = Field(default_factory=list)
     suggested_prompt: str = ""
 
@@ -169,26 +175,37 @@ class WeakMatch(BaseModel):
     url: str
 
 
-class SubmitResponseCreated(BaseModel):
-    status: Literal["created"]
-    pbi_id: int
+class _WorkItemRef(BaseModel):
+    """The identity half of every submit response: which item, of which type.
+
+    ``pbi_id`` survives as a computed mirror so a caller reading the dumped JSON
+    keeps working. It is removed in Phase 7 with the other back-compat aliases.
+    """
+
+    work_item_id: int
+    work_item_type: str
     url: str
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def pbi_id(self) -> int:
+        return self.work_item_id
+
+
+class SubmitResponseCreated(_WorkItemRef):
+    status: Literal["created"]
     title: str
     weak_matches: list[WeakMatch] = Field(default_factory=list)
 
 
-class SubmitResponseAppended(BaseModel):
+class SubmitResponseAppended(_WorkItemRef):
     status: Literal["duplicate_appended"]
-    pbi_id: int
-    url: str
     similarity: float
     comment_added: str
 
 
-class SubmitResponseNoAction(BaseModel):
+class SubmitResponseNoAction(_WorkItemRef):
     status: Literal["duplicate_no_new_info"]
-    pbi_id: int
-    url: str
     similarity: float
     reason: str
 

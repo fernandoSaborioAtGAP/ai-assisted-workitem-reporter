@@ -40,14 +40,11 @@ _TYPE_NAME_PATTERNS = [
 ]
 
 
-# validator.py still carries the PBI wording it was written with; Phase 3B
-# replaces its hand-written rules with the spec-driven loop. The xfail is strict,
-# so finishing that phase turns the test green and forces the marker to be
-# deleted rather than letting the exemption linger — which is how extractor.py's
-# entry came out in Phase 3A.
-_NOT_YET_TYPE_BLIND = {
-    "validator.py": "de-PBI'd in Phase 3B (spec-driven rule loop)",
-}
+# Empty since Phase 3B: every engine module is type-blind. Kept as the documented
+# place to park a module mid-refactor. Entries are strict xfails, so finishing the
+# work turns the test green and forces the marker out rather than letting an
+# exemption linger.
+_NOT_YET_TYPE_BLIND: dict[str, str] = {}
 
 _ENGINE_PARAMS = [
     pytest.param(
@@ -165,8 +162,14 @@ def test_the_ado_layer_stays_free_of_the_type_registry() -> None:
     for module in sorted((SRC / "ado").glob("*.py")):
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-                "workitem_agent.witypes"
+            # witypes.spec is vocabulary: a WorkItemTypeSpec annotation on a
+            # parameter is the seam working as intended — the caller still chooses
+            # the type. The registry itself (the witypes root, i.e. load_spec /
+            # available_types) is what ado/ must never reach for.
+            if (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").startswith("workitem_agent.witypes")
+                and node.module != "workitem_agent.witypes.spec"
             ):
                 importers.append(f"{module.name} -> {node.module}")
     assert not importers, "ado/ must stay registry-free: " + ", ".join(importers)

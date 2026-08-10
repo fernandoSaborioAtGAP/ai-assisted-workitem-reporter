@@ -10,7 +10,7 @@ from pathlib import Path
 
 from workitem_agent.ado.attachments import upload_attachment
 from workitem_agent.ado.client import AdoClient
-from workitem_agent.ado.workitems import append_to_discussion, create_pbi, fetch_work_items
+from workitem_agent.ado.workitems import append_to_discussion, create_work_item, fetch_work_items
 from workitem_agent.config import resolve_type
 from workitem_agent.embeddings import make_embedding_provider
 from workitem_agent.engine import extractor as _ext
@@ -266,7 +266,7 @@ def draft(
 
         # ── Lint ──────────────────────────────────────────────────────────────
         lint_ts = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-        lint_result = _lint.lint(draft_obj)
+        lint_result = _lint.lint(draft_obj, tcfg.spec)
         recorder.record(
             "lint",
             outcome="ok" if lint_result.ok else "retry",
@@ -300,7 +300,7 @@ def draft(
         # ── Validate ──────────────────────────────────────────────────────────
         val_result = _val.validate(
             draft_obj,
-            config=config,
+            tcfg=tcfg,
             api_key=api_key,
             attempt=attempt,
             recorder=recorder,
@@ -340,12 +340,19 @@ def submit(
     config: AgentConfig,
     recorder: TelemetryRecorder,
 ) -> SubmitResponseCreated | SubmitResponseAppended | SubmitResponseNoAction:
-    """Create a PBI in ADO with duplicate detection and novelty judgment.
+    """Create a work item in ADO with duplicate detection and novelty judgment.
+
+    The type comes from the draft, not from config: MCP is stateless, so a
+    submit call must be self-describing.
 
     Weak matches are surfaced in SubmitResponseCreated.weak_matches. Strong
     matches route through the novelty judge: append, no-action, or create on
     judge failure (DESIGN §9.3, §12).
     """
+    tcfg = resolve_type(config, draft_obj.work_item_type)
+    tcfg.spec.validate_extras(draft_obj.extras)
+    recorder.set_work_item_type(tcfg.slug)
+
     pat = os.environ[config.azure_devops.pat_env_var]
     client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
 
@@ -354,11 +361,12 @@ def submit(
         draft_obj,
         client=client,
         embedding=embedding,
-        config=config.duplicate_detection,
-        area_path=config.defaults.area_path,
+        config=tcfg.duplicate_detection,
+        area_path=tcfg.area_path,
         org_url=config.azure_devops.org_url,
         project=config.azure_devops.project,
         recorder=recorder,
+        work_item_types=tcfg.dup_search_types,
     )
 
     if dup_result.strong_matches:
@@ -389,7 +397,8 @@ def submit(
                 )
                 return SubmitResponseAppended(
                     status="duplicate_appended",
-                    pbi_id=top.id,
+                    work_item_id=top.id,
+                    work_item_type=tcfg.slug,
                     url=top.url,
                     similarity=top.similarity,
                     comment_added=summary,
@@ -398,20 +407,24 @@ def submit(
                 recorder.record("no_action", outcome="ok", ts_start=ts_start, ts_end=ts_end)
                 return SubmitResponseNoAction(
                     status="duplicate_no_new_info",
-                    pbi_id=top.id,
+                    work_item_id=top.id,
+                    work_item_type=tcfg.slug,
                     url=top.url,
                     similarity=top.similarity,
-                    reason="Existing PBI already covers the new report.",
+                    reason=f"Existing {tcfg.spec.label} already covers the new report.",
                 )
         except LLMError as exc:
-            logger.warning("Novelty judge failed (%s); falling through to create new PBI.", exc)
+            logger.warning("Novelty judge failed (%s); falling through to create a new item.", exc)
             # Fall through to create below (DESIGN §12 graceful degradation)
 
     ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-    result = asyncio.run(create_pbi(client, draft_obj))
+    result = asyncio.run(create_work_item(client, draft_obj, tcfg.spec))
     ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
-    pbi_id = int(str(result["id"]))
-    url = f"{config.azure_devops.org_url}/{config.azure_devops.project}/_workitems/edit/{pbi_id}"
+    work_item_id = int(str(result["id"]))
+    url = (
+        f"{config.azure_devops.org_url}/{config.azure_devops.project}"
+        f"/_workitems/edit/{work_item_id}"
+    )
     recorder.record("create", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200)
 
     weak_matches = [
@@ -420,7 +433,8 @@ def submit(
     ]
     return SubmitResponseCreated(
         status="created",
-        pbi_id=pbi_id,
+        work_item_id=work_item_id,
+        work_item_type=tcfg.slug,
         url=url,
         title=draft_obj.title,
         weak_matches=weak_matches,

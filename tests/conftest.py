@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from workitem_agent.config import resolve_type
 from workitem_agent.models import (
     AgentConfig,
     AzureDevOpsConfig,
@@ -24,6 +25,7 @@ from workitem_agent.models import (
     LlmConfig,
     Relation,
     ReportConfig,
+    ResolvedTypeConfig,
     RetryConfig,
     TelemetryConfig,
     TitleConfig,
@@ -121,6 +123,16 @@ def make_config(
         extraction=ExtractionConfig(**extraction_kwargs),
         report=ReportConfig(**report_kwargs),
     )
+
+
+def make_tcfg(*, work_item_type: str = DEFAULT_TYPE, **config_overrides: Any) -> ResolvedTypeConfig:
+    """Build the ``ResolvedTypeConfig`` the pipeline stages take.
+
+    Goes through ``config.resolve_type`` rather than constructing the model
+    directly, so tests exercise the real precedence chain and cannot drift from
+    what production resolves.
+    """
+    return resolve_type(make_config(**config_overrides), work_item_type)
 
 
 def _drop_none(**kwargs: Any) -> dict[str, Any]:

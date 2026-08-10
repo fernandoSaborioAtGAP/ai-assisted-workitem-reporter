@@ -8,11 +8,13 @@ from __future__ import annotations
 import urllib.parse
 from typing import TYPE_CHECKING
 
+from workitem_agent.engine.shapers import SHAPERS
 from workitem_agent.relations import resolve_relation_type
 
 if TYPE_CHECKING:
     from workitem_agent.ado.client import AdoClient
     from workitem_agent.models import Draft
+    from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 
 async def fetch_work_items(
@@ -71,29 +73,36 @@ async def fetch_type_fields(client: AdoClient, ado_type: str) -> dict[str, bool]
     }
 
 
-async def create_pbi(
+async def create_work_item(
     client: AdoClient,
     draft: Draft,
+    spec: WorkItemTypeSpec,
 ) -> dict[str, object]:
-    """Create a Product Backlog Item from a Draft. Returns the ADO work item dict."""
-    criteria_html = "<ul>" + "".join(f"<li>{c}</li>" for c in draft.acceptance_criteria) + "</ul>"
+    """Create a work item of the spec's ADO type from a Draft.
 
-    patch_doc: list[dict[str, object]] = [
-        {"op": "add", "path": "/fields/System.Title", "value": draft.title},
-        {"op": "add", "path": "/fields/System.Description", "value": draft.description},
-        {
-            "op": "add",
-            "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria",
-            "value": criteria_html,
-        },
-        {"op": "add", "path": "/fields/System.AreaPath", "value": draft.area_path},
-        {"op": "add", "path": "/fields/System.IterationPath", "value": draft.iteration_path},
-    ]
+    The spec supplies the endpoint, the field order, the ADO reference names and
+    the shaper per field, so this stays free of the type registry — the resolved
+    spec arrives as an argument (see the architecture invariants in CLAUDE.md).
+    Returns the ADO work item dict.
+    """
+    patch_doc: list[dict[str, object]] = []
 
-    if draft.tags:
+    for spec_field in spec.persisted_fields():
+        value = draft.get(spec_field.name)
+        if spec_field.omit_if_empty and not value:
+            continue
         patch_doc.append(
-            {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(draft.tags)}
+            {
+                "op": "add",
+                "path": f"/fields/{spec_field.ado_field}",
+                "value": SHAPERS[spec_field.shaper](value),
+            }
         )
+
+    # Fields the type always sets to a fixed value rather than extracting, e.g.
+    # a Bug's Value Area and Severity. Config may override them per type.
+    for reference_name, constant in spec.constants.items():
+        patch_doc.append({"op": "add", "path": f"/fields/{reference_name}", "value": constant})
 
     for rel in draft.relations:
         patch_doc.append(
@@ -122,10 +131,8 @@ async def create_pbi(
 
     from typing import cast
 
-    return cast(
-        dict[str, object],
-        await client.post_json_patch("_apis/wit/workitems/$Product%20Backlog%20Item", patch_doc),
-    )
+    endpoint = f"_apis/wit/workitems/${urllib.parse.quote(spec.ado_name, safe='')}"
+    return cast(dict[str, object], await client.post_json_patch(endpoint, patch_doc))
 
 
 async def append_to_discussion(

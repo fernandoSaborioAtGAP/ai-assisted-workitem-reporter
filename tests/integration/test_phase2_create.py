@@ -1,4 +1,4 @@
-"""Integration tests for Phase 2: extractor mock + create_pbi + CLI flow."""
+"""Integration tests: extractor mock + create_work_item + CLI flow."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import make_config, make_draft
+from tests.conftest import make_config, make_draft, make_tcfg
 from workitem_agent.ado.client import AdoClient
-from workitem_agent.ado.workitems import create_pbi
+from workitem_agent.ado.workitems import create_work_item
 from workitem_agent.cli import _cmd_report
 from workitem_agent.engine.validator import validate
 from workitem_agent.models import (
@@ -20,8 +20,12 @@ from workitem_agent.models import (
     DescriptionQualityResult,
     Draft,
     Relation,
+    ResolvedTypeConfig,
 )
 from workitem_agent.telemetry import TelemetryRecorder
+from workitem_agent.witypes import load_spec
+
+PBI_SPEC = load_spec("product_backlog_item")
 
 ORG = "https://dev.azure.com/testorg"
 PROJECT = "TestProject"
@@ -46,28 +50,40 @@ def _make_draft(**overrides: object) -> Draft:
     return make_draft(**{**defaults, **overrides})
 
 
+_CONFIG_KWARGS: dict[str, object] = {
+    "org_url": ORG,
+    "project": PROJECT,
+    "relations": [Relation(id=123, relation="parent")],
+    "prepend": "[Prepend]",
+    "require_subtype_tag": False,
+    "extractor_model": "claude-sonnet-4-6",
+    "api_key_env_var": "ANTHROPIC_API_KEY",
+}
+
+
 def _make_config() -> AgentConfig:
-    return make_config(
-        org_url=ORG,
-        project=PROJECT,
-        relations=[Relation(id=123, relation="parent")],
-        prepend="[Prepend]",
-        require_subtype_tag=False,
-        extractor_model="claude-sonnet-4-6",
-        api_key_env_var="ANTHROPIC_API_KEY",
-    )
+    return make_config(**_CONFIG_KWARGS)  # type: ignore[arg-type]
+
+
+def _make_tcfg() -> ResolvedTypeConfig:
+    return make_tcfg(**_CONFIG_KWARGS)
 
 
 def _make_recorder() -> TelemetryRecorder:
     return TelemetryRecorder("test", None)
 
 
-# ── create_pbi ────────────────────────────────────────────────────────────────
+#: The exact endpoint a Product Backlog Item must be posted to. Asserting the
+#: full, escaped path rather than a "workitems/$Product" prefix is what makes
+#: these tests able to catch a type routed to the wrong endpoint.
+_PBI_ENDPOINT_RE = r"workitems/\$Product%20Backlog%20Item(\?|$)"
+
+# ── create_work_item ────────────────────────────────────────────────────────────────
 
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_create_pbi_posts_correct_fields() -> None:
+async def test_create_work_item_posts_correct_fields() -> None:
     captured: dict[str, object] = {}
 
     async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
@@ -75,11 +91,11 @@ async def test_create_pbi_posts_correct_fields() -> None:
         captured["content_type"] = request.headers.get("content-type", "")
         return Response(200, json={"id": 99001, "fields": {}})
 
-    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+    respx.post(url__regex=_PBI_ENDPOINT_RE).mock(side_effect=capture)
 
     draft = _make_draft()
     client = _make_client()
-    result = await create_pbi(client, draft)
+    result = await create_work_item(client, draft, PBI_SPEC)
 
     assert result["id"] == 99001
     assert "json-patch+json" in str(captured["content_type"])
@@ -94,18 +110,18 @@ async def test_create_pbi_posts_correct_fields() -> None:
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_create_pbi_includes_parent_link() -> None:
+async def test_create_work_item_includes_parent_link() -> None:
     captured: dict[str, object] = {}
 
     async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
         captured["body"] = json.loads(request.content)
         return Response(200, json={"id": 99002, "fields": {}})
 
-    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+    respx.post(url__regex=_PBI_ENDPOINT_RE).mock(side_effect=capture)
 
     draft = _make_draft(relations=[Relation(id=123, relation="parent")])
     client = _make_client()
-    await create_pbi(client, draft)
+    await create_work_item(client, draft, PBI_SPEC)
 
     relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
     assert len(relations) == 1
@@ -115,18 +131,18 @@ async def test_create_pbi_includes_parent_link() -> None:
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_create_pbi_no_links_when_empty() -> None:
+async def test_create_work_item_no_links_when_empty() -> None:
     captured: dict[str, object] = {}
 
     async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
         captured["body"] = json.loads(request.content)
         return Response(200, json={"id": 99003, "fields": {}})
 
-    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+    respx.post(url__regex=_PBI_ENDPOINT_RE).mock(side_effect=capture)
 
     draft = _make_draft(relations=[])
     client = _make_client()
-    await create_pbi(client, draft)
+    await create_work_item(client, draft, PBI_SPEC)
 
     relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
     assert len(relations) == 0
@@ -134,14 +150,14 @@ async def test_create_pbi_no_links_when_empty() -> None:
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_create_pbi_includes_multiple_relation_kinds() -> None:
+async def test_create_work_item_includes_multiple_relation_kinds() -> None:
     captured: dict[str, object] = {}
 
     async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
         captured["body"] = json.loads(request.content)
         return Response(200, json={"id": 99004, "fields": {}})
 
-    respx.post(url__regex=r"workitems/\$Product").mock(side_effect=capture)
+    respx.post(url__regex=_PBI_ENDPOINT_RE).mock(side_effect=capture)
 
     draft = _make_draft(
         relations=[
@@ -151,7 +167,7 @@ async def test_create_pbi_includes_multiple_relation_kinds() -> None:
         ]
     )
     client = _make_client()
-    await create_pbi(client, draft)
+    await create_work_item(client, draft, PBI_SPEC)
 
     relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
     by_url = {op["value"]["url"].rsplit("/", 1)[-1]: op["value"]["rel"] for op in relations}
@@ -165,21 +181,21 @@ async def test_create_pbi_includes_multiple_relation_kinds() -> None:
 
 def test_validate_empty_title_fails() -> None:
     draft = _make_draft(title="")
-    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
+    result = validate(draft, tcfg=_make_tcfg(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "title" for e in result.errors)
 
 
 def test_validate_empty_description_fails() -> None:
     draft = _make_draft(description="   ")
-    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
+    result = validate(draft, tcfg=_make_tcfg(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "description" for e in result.errors)
 
 
 def test_validate_no_criteria_fails() -> None:
     draft = _make_draft(acceptance_criteria=[])
-    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
+    result = validate(draft, tcfg=_make_tcfg(), api_key="fake-key", recorder=_make_recorder())
     assert not result.ok
     assert any(e.field == "acceptance_criteria" for e in result.errors)
 
@@ -196,7 +212,7 @@ def test_validate_full_draft_passes(mock_dq: MagicMock) -> None:
     draft = _make_draft(
         description="<p>The login button does nothing when clicked on the settings page.</p>"
     )
-    result = validate(draft, config=_make_config(), api_key="fake-key", recorder=_make_recorder())
+    result = validate(draft, tcfg=_make_tcfg(), api_key="fake-key", recorder=_make_recorder())
     assert result.ok
     assert result.errors == []
 

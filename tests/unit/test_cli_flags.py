@@ -74,7 +74,8 @@ def ready_response(ready_draft: Draft) -> DraftResponse:
 def submit_created(ready_draft: Draft) -> SubmitResponseCreated:
     return SubmitResponseCreated(
         status="created",
-        pbi_id=12345,
+        work_item_type="product_backlog_item",
+        work_item_id=12345,
         url="https://dev.azure.com/testorg/TestProject/_workitems/edit/12345",
         title=ready_draft.title,
     )
@@ -114,7 +115,7 @@ def test_process_one_dry_run_skips_submit(
     input_file = tmp_path / "issue.md"
     input_file.write_text("bug description")
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -144,7 +145,7 @@ def test_process_one_dry_run_returns_draft_data(
     input_file = tmp_path / "issue.md"
     input_file.write_text("bug description")
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -231,7 +232,7 @@ def test_process_one_needs_info_non_interactive_returns_failed(
         missing=[MissingField(field="title", reason="unclear", prompt="What is the title?")],
     )
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -274,7 +275,7 @@ def test_process_one_needs_info_interactive_loops_and_recovers(
         ],
     )
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -312,7 +313,7 @@ def test_process_one_submit_created(
     input_file = tmp_path / "issue.md"
     input_file.write_text("bug description")
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -330,7 +331,7 @@ def test_process_one_submit_created(
         )
 
     assert result["outcome"] == "created"
-    assert result["pbi_id"] == 12345
+    assert result["work_item_id"] == 12345
     assert result["url"] is not None
     assert result["response"]["status"] == "created"
 
@@ -344,13 +345,14 @@ def test_process_one_submit_appended(
 
     appended = SubmitResponseAppended(
         status="duplicate_appended",
-        pbi_id=999,
+        work_item_type="product_backlog_item",
+        work_item_id=999,
         url="https://dev.azure.com/x",
         similarity=0.9,
         comment_added="Extra context added.",
     )
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -368,7 +370,7 @@ def test_process_one_submit_appended(
         )
 
     assert result["outcome"] == "appended"
-    assert result["pbi_id"] == 999
+    assert result["work_item_id"] == 999
 
 
 def test_process_one_submit_no_op(
@@ -380,13 +382,14 @@ def test_process_one_submit_no_op(
 
     no_op = SubmitResponseNoAction(
         status="duplicate_no_new_info",
-        pbi_id=777,
+        work_item_type="product_backlog_item",
+        work_item_id=777,
         url="https://dev.azure.com/x",
         similarity=0.95,
         reason="Existing PBI covers this exactly.",
     )
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -404,7 +407,7 @@ def test_process_one_submit_no_op(
         )
 
     assert result["outcome"] == "no-op"
-    assert result["pbi_id"] == 777
+    assert result["work_item_id"] == 777
 
 
 # ── _process_one: error paths ────────────────────────────────────────────────
@@ -418,7 +421,7 @@ def test_process_one_empty_input_fails(tmp_path: Path) -> None:
     empty_parsed.text_content = []
     empty_parsed.attachment_paths = []
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with patch("workitem_agent.cli.parse_input", return_value=empty_parsed):
@@ -440,7 +443,7 @@ def test_process_one_empty_dir_reports_directory_error(tmp_path: Path) -> None:
     empty_parsed.text_content = []
     empty_parsed.attachment_paths = []
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with patch("workitem_agent.cli.parse_input", return_value=empty_parsed):
@@ -463,7 +466,7 @@ def test_process_one_workitem_agent_error_fails(
     input_file = tmp_path / "issue.md"
     input_file.write_text("bug")
 
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -564,7 +567,7 @@ def test_process_one_forwards_overrides_to_draft(
     input_file.write_text("bug description")
 
     overrides = {"relations": [Relation(id=760879, relation="parent")]}
-    cfg = MagicMock()
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -640,7 +643,7 @@ def test_cmd_report_json_success(
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert data["status"] == "created"
-    assert data["pbi_id"] == 12345
+    assert data["work_item_id"] == 12345
 
 
 def test_cmd_report_json_processing_message_goes_to_stderr(

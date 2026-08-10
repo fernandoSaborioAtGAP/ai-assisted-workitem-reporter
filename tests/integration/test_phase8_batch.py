@@ -70,7 +70,8 @@ def ready_response(ready_draft: Draft) -> DraftResponse:
 def submit_created(ready_draft: Draft) -> SubmitResponseCreated:
     return SubmitResponseCreated(
         status="created",
-        pbi_id=800001,
+        work_item_type="product_backlog_item",
+        work_item_id=800001,
         url="https://dev.azure.com/testorg/TestProject/_workitems/edit/800001",
         title=ready_draft.title,
     )
@@ -220,7 +221,7 @@ def test_batch_json_output_is_valid_array(
     assert len(data) == 2
     for item in data:
         assert item["outcome"] == "created"
-        assert item["pbi_id"] == 800001
+        assert item["work_item_id"] == 800001
 
 
 def test_batch_json_output_includes_failed_items(
@@ -358,7 +359,7 @@ def test_single_item_json_success(
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert data["status"] == "created"
-    assert data["pbi_id"] == 800001
+    assert data["work_item_id"] == 800001
 
 
 def test_single_item_non_interactive_needs_info_json(
