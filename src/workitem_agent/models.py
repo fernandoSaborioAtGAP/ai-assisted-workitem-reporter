@@ -173,6 +173,25 @@ class WeakMatch(BaseModel):
     title: str
     similarity: float
     url: str
+    work_item_type: str = ""
+
+
+class CrossTypeMatch(BaseModel):
+    """A strong match of a *different* ADO type than the item being created.
+
+    Reported rather than acted on. Appending a Bug report into a Product Backlog
+    Item's discussion would bury it under the wrong type, and dropping it as
+    "no new info" would lose it outright, so the item is always created and the
+    resemblance is surfaced here.
+    """
+
+    id: int
+    title: str
+    similarity: float
+    url: str
+    work_item_type: str = ""
+    linked: bool = False
+    """True when link_cross_type_matches added a `related` link to it."""
 
 
 class _WorkItemRef(BaseModel):
@@ -196,6 +215,7 @@ class SubmitResponseCreated(_WorkItemRef):
     status: Literal["created"]
     title: str
     weak_matches: list[WeakMatch] = Field(default_factory=list)
+    cross_type_matches: list[CrossTypeMatch] = Field(default_factory=list)
 
 
 class SubmitResponseAppended(_WorkItemRef):
@@ -227,6 +247,8 @@ class SearchCandidate(BaseModel):
     title: str
     similarity: float
     url: str
+    work_item_type: str = ""
+    """ADO type name of the match ("Bug"), empty when ADO did not report one."""
 
 
 class SearchResponse(BaseModel):
@@ -261,6 +283,18 @@ class DuplicateDetectionConfig(BaseModel):
     strong_match_threshold: float = 0.85
     weak_match_threshold: float = 0.65
     max_candidates: int = 50
+
+    type_scope: Literal["same_type", "all_configured", "any"] = "all_configured"
+    """Which ADO types the duplicate search covers.
+
+    ``same_type`` searches only the type being created; ``all_configured`` (the
+    default) searches every enabled type's ``dup_search_types``; ``any`` drops
+    the type filter entirely. Searching widely is safe because a match in
+    another type never causes an append — see ``link_cross_type_matches``.
+    """
+
+    link_cross_type_matches: bool = False
+    """Add a `related` link from the new item to any strong cross-type match."""
 
 
 class EmbeddingConfig(BaseModel):
@@ -317,6 +351,8 @@ class DuplicateDetectionOverride(BaseModel):
     strong_match_threshold: float | None = None
     weak_match_threshold: float | None = None
     max_candidates: int | None = None
+    type_scope: Literal["same_type", "all_configured", "any"] | None = None
+    link_cross_type_matches: bool | None = None
 
 
 class ExtractionOverride(BaseModel):
@@ -367,6 +403,11 @@ class ResolvedTypeConfig(BaseModel):
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     llm: LlmConfig = Field(default_factory=LlmConfig)
     dup_search_types: list[str] = Field(default_factory=list)
+    """This type's own ADO names — what ``same_type`` scope searches."""
+
+    search_types: list[str] = Field(default_factory=list)
+    """The effective search set after ``type_scope`` is applied. Empty means
+    "no type filter", which is what ``type_scope = "any"`` asks for."""
     constants: dict[str, str | int] = Field(default_factory=dict)
 
     @property

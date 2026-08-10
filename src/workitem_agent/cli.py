@@ -238,11 +238,20 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"✓ Created {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
         print(f"  Title: {resp.get('title', '')}")
+        cross = resp.get("cross_type_matches", [])
+        if cross:
+            print("  Strong match(es) of a different type — reported, never appended to:")
+            for m in cross:
+                linked = " (linked)" if m.get("linked") else ""
+                kind = m.get("work_item_type") or "work item"
+                print(f"    {kind} #{m['id']} (score {m['similarity']:.2f}){linked}: {m['title']}")
+                print(f"    {m['url']}")
         weak = resp.get("weak_matches", [])
         if weak:
             print("  Similar existing work items found:")
             for m in weak:
-                print(f"    #{m['id']} (score {m['similarity']:.2f}): {m['title']}")
+                kind = m.get("work_item_type") or "work item"
+                print(f"    {kind} #{m['id']} (score {m['similarity']:.2f}): {m['title']}")
                 print(f"    {m['url']}")
     elif outcome == "appended":
         print(f"✓ Appended to existing {label} #{item['work_item_id']}")
@@ -899,7 +908,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
     else:
         query = str(input_path)
 
-    print("Searching for existing PBIs...", file=sys.stderr)
+    print("Searching for existing work items...", file=sys.stderr)
 
     try:
         result = core.search(query, config=cfg, recorder=recorder)
@@ -924,18 +933,25 @@ def _cmd_search(args: argparse.Namespace) -> int:
         return 0
 
     if not result.candidates:
-        print("No matching PBIs found.", file=sys.stderr)
+        print("No matching work items found.", file=sys.stderr)
         return 0
 
+    # Search spans types, so the Type column is what tells the reader whether a
+    # match is the same kind of thing they were about to file.
     col_score = 7
     col_id = 10
+    col_type = max(4, *(len(c.work_item_type or "—") for c in result.candidates))
     col_title = 55
-    print(f"\n  {'#':<4} {'Score':<{col_score}} {'ID':<{col_id}} Title")
-    print(f"  {'-' * 4} {'-' * col_score} {'-' * col_id} {'-' * col_title}")
+    print(f"\n  {'#':<4} {'Score':<{col_score}} {'ID':<{col_id}} {'Type':<{col_type}} Title")
+    print(f"  {'-' * 4} {'-' * col_score} {'-' * col_id} {'-' * col_type} {'-' * col_title}")
     for i, c in enumerate(result.candidates, 1):
         title = c.title if len(c.title) <= col_title else c.title[: col_title - 1] + "…"
-        print(f"  {i:<4} {c.similarity:<{col_score}.2f} {c.id:<{col_id}} {title}")
-    print(f"\n{len(result.candidates)} match(es) found. No PBI was created.")
+        item_type = c.work_item_type or "—"
+        print(
+            f"  {i:<4} {c.similarity:<{col_score}.2f} {c.id:<{col_id}} "
+            f"{item_type:<{col_type}} {title}"
+        )
+    print(f"\n{len(result.candidates)} match(es) found. Nothing was created.")
     return 0
 
 

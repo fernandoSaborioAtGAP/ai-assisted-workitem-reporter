@@ -22,7 +22,7 @@ This document specifies *how* the Work Item Agent is built. Business logic, conv
 | Phase 3B — Spec-drive validate/lint/create/WIQL | ✅ Done | **Parity gate** — goldens captured from `48f28050` in `tests/fixtures/golden/` |
 | Phase 4 — Bug | ✅ Done | Zero lines changed in `engine/` or `ado/` — the seam proof |
 | Phase 5 — Feature | ✅ Done | First type to override a judged prompt; again zero `engine/` changes |
-| Phase 6 — Cross-type duplicate awareness | ⬜ Not started | |
+| Phase 6 — Cross-type duplicate awareness | ✅ Done | Searches across types; appends only within one |
 | Phase 7 — Surfaces and docs | ⬜ Not started | |
 
 ---

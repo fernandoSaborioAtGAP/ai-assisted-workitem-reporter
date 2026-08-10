@@ -29,7 +29,7 @@ from workitem_agent.models import (
     TitleOverride,
     TypeOverrideConfig,
 )
-from workitem_agent.witypes import load_spec
+from workitem_agent.witypes import available_types, load_spec
 from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,11 @@ def resolve_type(
             f"([types.{slug}] enabled = false). Remove that line to use it."
         )
 
+    dup_detection = _merge(
+        config.duplicate_detection, per_type.duplicate_detection, DuplicateDetectionConfig
+    )
+    own_types = _first(per_type.dup_search_types, spec.dup_search_types, [spec.ado_name])
+
     return ResolvedTypeConfig(
         spec=spec,
         area_path=_first(
@@ -152,14 +157,44 @@ def resolve_type(
             _override(overrides, "relations"), per_type.relations, config.defaults.relations
         ),
         title=_resolve_title(config, spec, per_type),
-        duplicate_detection=_merge(
-            config.duplicate_detection, per_type.duplicate_detection, DuplicateDetectionConfig
-        ),
+        duplicate_detection=dup_detection,
         extraction=_merge(config.extraction, per_type.extraction, ExtractionConfig),
         llm=_merge(config.llm, per_type.llm, LlmConfig),
-        dup_search_types=_first(per_type.dup_search_types, spec.dup_search_types, [spec.ado_name]),
+        dup_search_types=own_types,
+        search_types=_search_types(config, slug, dup_detection.type_scope, own_types),
         constants=_first(per_type.constants, spec.constants, {}),
     )
+
+
+def _search_types(config: AgentConfig, slug: str, scope: str, own: list[str]) -> list[str]:
+    """The ADO type names a duplicate search covers, per ``[duplicate_detection].type_scope``.
+
+    ``any`` returns an empty list, which the WIQL builder reads as "no type
+    filter" rather than emitting ``IN ()``. Searching beyond one's own type is
+    safe because a match in another type is only ever reported, never appended
+    to — see core.submit().
+    """
+    if scope == "any":
+        return []
+    if scope == "same_type":
+        return list(own)
+
+    # all_configured: this type first, then every other enabled type's own names,
+    # de-duplicated and order-stable so the generated WIQL is reproducible.
+    names = list(own)
+    for other in available_types():
+        if other == slug:
+            continue
+        per_type = config.types.get(other, TypeOverrideConfig())
+        if not per_type.enabled:
+            continue
+        other_names = _first(
+            per_type.dup_search_types,
+            load_spec(other).dup_search_types,
+            [load_spec(other).ado_name],
+        )
+        names.extend(n for n in other_names if n not in names)
+    return names
 
 
 def _override(overrides: Mapping[str, object] | None, key: str) -> object | None:

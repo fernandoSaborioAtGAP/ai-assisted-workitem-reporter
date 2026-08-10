@@ -36,7 +36,7 @@ def test_search_overrides_weak_threshold_to_search_floor(monkeypatch: pytest.Mon
     recorder = MagicMock()
     captured: list = []
 
-    def fake_find_dups(draft, *, config, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_find_dups(title, description, *, config, **kwargs):  # type: ignore[no-untyped-def]
         captured.append(config)
         return DupResult()
 

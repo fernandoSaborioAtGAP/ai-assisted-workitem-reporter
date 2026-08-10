@@ -13,7 +13,7 @@ from workitem_agent.relations import resolve_relation_type
 
 if TYPE_CHECKING:
     from workitem_agent.ado.client import AdoClient
-    from workitem_agent.models import Draft
+    from workitem_agent.models import Draft, Relation
     from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 
@@ -133,6 +133,32 @@ async def create_work_item(
 
     endpoint = f"_apis/wit/workitems/${urllib.parse.quote(spec.ado_name, safe='')}"
     return cast(dict[str, object], await client.post_json_patch(endpoint, patch_doc))
+
+
+async def add_relations(
+    client: AdoClient,
+    work_item_id: int,
+    relations: list[Relation],
+) -> None:
+    """Add links to an existing work item, after it has been created.
+
+    Same operation shape as the /relations/- entries in create_work_item; used
+    when the target ids are only known once the new item exists.
+    """
+    if not relations:
+        return
+    patch_doc: list[dict[str, object]] = [
+        {
+            "op": "add",
+            "path": "/relations/-",
+            "value": {
+                "rel": resolve_relation_type(rel.relation),
+                "url": f"{client.org_url}/_apis/wit/workItems/{rel.id}",
+            },
+        }
+        for rel in relations
+    ]
+    await client.patch(f"_apis/wit/workitems/{work_item_id}", patch_doc)
 
 
 async def append_to_discussion(

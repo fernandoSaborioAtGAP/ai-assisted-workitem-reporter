@@ -97,6 +97,12 @@ def test_item_text_handles_none_description() -> None:
 # ── find_duplicates ───────────────────────────────────────────────────────────
 
 
+def _probe(**overrides: object) -> tuple[str, str]:
+    """find_duplicates takes (title, description) — the only two fields it reads."""
+    draft = _make_draft(**overrides)
+    return draft.title, draft.description
+
+
 def _make_draft(**kw: object) -> Draft:
     defaults: dict[str, object] = {
         "title": "Login crashes after timeout",
@@ -142,7 +148,7 @@ def test_find_duplicates_no_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with patch("workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch([], [])):
         result = find_duplicates(
-            _make_draft(),
+            *_probe(),
             client=client,
             embedding=embedding,
             config=_make_config(),
@@ -174,7 +180,7 @@ def test_find_duplicates_buckets_weak(monkeypatch: pytest.MonkeyPatch) -> None:
         "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [101])
     ):
         result = find_duplicates(
-            _make_draft(),
+            *_probe(),
             client=client,
             embedding=embedding,
             config=_make_config(),
@@ -205,7 +211,7 @@ def test_find_duplicates_buckets_strong(monkeypatch: pytest.MonkeyPatch) -> None
         "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [202])
     ):
         result = find_duplicates(
-            _make_draft(),
+            *_probe(),
             client=client,
             embedding=embedding,
             config=_make_config(),
@@ -242,7 +248,8 @@ def test_find_duplicates_self_match_excluded(monkeypatch: pytest.MonkeyPatch) ->
         "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [303])
     ):
         result = find_duplicates(
-            draft,
+            draft.title,
+            draft.description,
             client=client,
             embedding=embedding,
             config=_make_config(),
@@ -270,7 +277,7 @@ def test_find_duplicates_below_threshold_ignored(monkeypatch: pytest.MonkeyPatch
         "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [404])
     ):
         result = find_duplicates(
-            _make_draft(),
+            *_probe(),
             client=client,
             embedding=embedding,
             config=_make_config(),
@@ -305,7 +312,7 @@ def test_find_duplicates_sorted_descending(monkeypatch: pytest.MonkeyPatch) -> N
         "workitem_agent.engine.dup_detector._fetch_candidates", new=_patch_fetch(work_items, [1, 2])
     ):
         result = find_duplicates(
-            _make_draft(),
+            *_probe(),
             client=client,
             embedding=embedding,
             config=_make_config(),

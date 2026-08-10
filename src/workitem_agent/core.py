@@ -10,7 +10,12 @@ from pathlib import Path
 
 from workitem_agent.ado.attachments import upload_attachment
 from workitem_agent.ado.client import AdoClient
-from workitem_agent.ado.workitems import append_to_discussion, create_work_item, fetch_work_items
+from workitem_agent.ado.workitems import (
+    add_relations,
+    append_to_discussion,
+    create_work_item,
+    fetch_work_items,
+)
 from workitem_agent.config import resolve_type
 from workitem_agent.embeddings import make_embedding_provider
 from workitem_agent.engine import extractor as _ext
@@ -18,15 +23,19 @@ from workitem_agent.engine import linter as _lint
 from workitem_agent.engine import validator as _val
 from workitem_agent.engine.dup_detector import find_duplicates
 from workitem_agent.engine.novelty_judge import judge_novelty
-from workitem_agent.errors import IncompleteExtractionError, LLMError
+from workitem_agent.errors import IncompleteExtractionError, LLMError, WorkItemAgentError
 from workitem_agent.input_parser import _IMAGE_EXTS
 from workitem_agent.models import (
     AgentConfig,
+    CrossTypeMatch,
     Draft,
     DraftResponse,
     FieldError,
     LinterFinding,
     MissingField,
+    Relation,
+    ResolvedTypeConfig,
+    SearchCandidate,
     SearchResponse,
     SubmitResponseAppended,
     SubmitResponseCreated,
@@ -358,7 +367,8 @@ def submit(
 
     embedding = make_embedding_provider(config.embedding)
     dup_result = find_duplicates(
-        draft_obj,
+        draft_obj.title,
+        draft_obj.description,
         client=client,
         embedding=embedding,
         config=tcfg.duplicate_detection,
@@ -366,11 +376,17 @@ def submit(
         org_url=config.azure_devops.org_url,
         project=config.azure_devops.project,
         recorder=recorder,
-        work_item_types=tcfg.dup_search_types,
+        work_item_types=tcfg.search_types,
     )
 
-    if dup_result.strong_matches:
-        top = dup_result.strong_matches[0]
+    # The search may span types; appending never does. A Bug appended into a
+    # PBI's discussion is buried under the wrong type, and dropping it as
+    # "no new info" loses it outright — so only a match of the *same* type can
+    # take over this submission. Everything else is reported after the create.
+    same_type, cross_type = _partition_by_type(dup_result.strong_matches, tcfg.ado_name)
+
+    if same_type:
+        top = same_type[0]
         try:
             existing_items = asyncio.run(fetch_work_items(client, [top.id]))
             existing_pbi: dict[str, object] = existing_items[0] if existing_items else {}
@@ -428,9 +444,16 @@ def submit(
     recorder.record("create", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200)
 
     weak_matches = [
-        WeakMatch(id=c.id, title=c.title, similarity=c.similarity, url=c.url)
+        WeakMatch(
+            id=c.id,
+            title=c.title,
+            similarity=c.similarity,
+            url=c.url,
+            work_item_type=c.work_item_type,
+        )
         for c in dup_result.weak_matches
     ]
+    linked = _link_cross_type_matches(client, work_item_id, cross_type, tcfg)
     return SubmitResponseCreated(
         status="created",
         work_item_id=work_item_id,
@@ -438,7 +461,53 @@ def submit(
         url=url,
         title=draft_obj.title,
         weak_matches=weak_matches,
+        cross_type_matches=[
+            CrossTypeMatch(
+                id=c.id,
+                title=c.title,
+                similarity=c.similarity,
+                url=c.url,
+                work_item_type=c.work_item_type,
+                linked=linked,
+            )
+            for c in cross_type
+        ],
     )
+
+
+def _partition_by_type(
+    candidates: list[SearchCandidate], ado_name: str
+) -> tuple[list[SearchCandidate], list[SearchCandidate]]:
+    """Split matches into (same ADO type, everything else).
+
+    A candidate whose type ADO did not report counts as same-type, preserving
+    the pre-Phase-6 behaviour for anything the search cannot classify.
+    """
+    same = [c for c in candidates if not c.work_item_type or c.work_item_type == ado_name]
+    cross = [c for c in candidates if c.work_item_type and c.work_item_type != ado_name]
+    return same, cross
+
+
+def _link_cross_type_matches(
+    client: AdoClient,
+    work_item_id: int,
+    cross_type: list[SearchCandidate],
+    tcfg: ResolvedTypeConfig,
+) -> bool:
+    """Add a `related` link to each cross-type match, if configured to.
+
+    Returns whether the links were actually written. A failure here is logged
+    and swallowed: the item exists, and losing an advisory link is not worth
+    turning a successful create into an error.
+    """
+    if not cross_type or not tcfg.duplicate_detection.link_cross_type_matches:
+        return False
+    try:
+        asyncio.run(add_relations(client, work_item_id, [Relation(id=c.id) for c in cross_type]))
+    except WorkItemAgentError as exc:
+        logger.warning("Could not link cross-type match(es) to #%s: %s", work_item_id, exc)
+        return False
+    return True
 
 
 # Floor similarity for standalone pbi_search.  Below this score the candidate is
@@ -461,15 +530,10 @@ def search(
     embedding = make_embedding_provider(config.embedding)
 
     area_path = scope or config.defaults.area_path
-    # find_duplicates only reads title and description, so the type here is a
-    # formality. Phase 6 changes its signature and removes this probe entirely.
-    probe_draft = Draft(
-        work_item_type=resolve_type(config).slug,
-        title=query,
-        description="",
-        area_path=area_path,
-        iteration_path=config.defaults.iteration_path,
-    )
+    # Read-only and cross-type by default: a standalone search is for a human
+    # deciding whether to file at all, and hiding a near-identical Bug because
+    # they happened to be thinking in PBIs is the wrong default.
+    tcfg = resolve_type(config)
 
     # For standalone search, use _SEARCH_MIN_SIMILARITY (0.3) instead of the
     # 0.65 dup-detection threshold: captures borderline semantic matches while
@@ -479,7 +543,8 @@ def search(
     )
 
     dup_result = find_duplicates(
-        probe_draft,
+        query,
+        "",
         client=client,
         embedding=embedding,
         config=search_dup_config,
@@ -487,6 +552,7 @@ def search(
         org_url=config.azure_devops.org_url,
         project=config.azure_devops.project,
         recorder=recorder,
+        work_item_types=tcfg.search_types,
     )
 
     candidates = [*dup_result.strong_matches, *dup_result.weak_matches]

@@ -24,7 +24,7 @@ from workitem_agent.models import SearchCandidate
 if TYPE_CHECKING:
     from workitem_agent.ado.client import AdoClient
     from workitem_agent.embeddings.base import EmbeddingProvider
-    from workitem_agent.models import Draft, DuplicateDetectionConfig
+    from workitem_agent.models import DuplicateDetectionConfig
     from workitem_agent.telemetry import TelemetryRecorder
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,8 @@ async def _fetch_candidates(
 
 
 def find_duplicates(
-    draft: Draft,
+    title: str,
+    description: str,
     *,
     client: AdoClient,
     embedding: EmbeddingProvider,
@@ -80,6 +81,9 @@ def find_duplicates(
 ) -> DupResult:
     """Run two-stage duplicate detection against existing work items.
 
+    Takes the title and description rather than a Draft: those are the only two
+    fields it has ever read, and a standalone search has no draft to hand.
+
     ``work_item_types`` holds ADO type names to search; omitting it searches
     every type under the area path.
 
@@ -91,7 +95,7 @@ def find_duplicates(
     embedding_model: str | None = getattr(embedding, "model", None)
 
     # Stage 1: lexical pre-filter
-    keywords = extract_keywords(draft.title, draft.description)
+    keywords = extract_keywords(title, description)
     wiql = build_keyword_query(project, area_path, keywords, work_item_types)
     work_items: list[dict[str, Any]]
     work_items, candidate_ids = asyncio.run(_fetch_candidates(client, wiql, config.max_candidates))
@@ -109,7 +113,7 @@ def find_duplicates(
         return DupResult()
 
     # Stage 2: embed + cosine similarity
-    draft_text = f"{draft.title}\n{re.sub(r'<[^>]+>', ' ', draft.description)}".strip()
+    draft_text = f"{title}\n{re.sub(r'<[^>]+>', ' ', description)}".strip()
     candidate_texts = [_item_text(wi) for wi in work_items]
     all_texts = [draft_text, *candidate_texts]
 
@@ -123,8 +127,8 @@ def find_duplicates(
     draft_vec = vecs[0]
     candidate_vecs = vecs[1:]
 
-    draft_title_norm = draft.title.strip().lower()
-    draft_desc_norm = draft.description.strip()
+    draft_title_norm = title.strip().lower()
+    draft_desc_norm = description.strip()
 
     weak: list[SearchCandidate] = []
     strong: list[SearchCandidate] = []
@@ -134,6 +138,7 @@ def find_duplicates(
         item_id = int(str(wi.get("id", 0)))
         item_title = str(fields.get("System.Title", ""))
         item_desc = str(fields.get("System.Description", "") or "")
+        item_type = str(fields.get("System.WorkItemType", "") or "")
 
         # Exclude self-matches (DESIGN note: prevent matching itself on re-run)
         if item_title.strip().lower() == draft_title_norm and item_desc.strip() == draft_desc_norm:
@@ -141,7 +146,13 @@ def find_duplicates(
 
         sim = _cosine(draft_vec, vec)
         url = f"{org_url.rstrip('/')}/{project}/_workitems/edit/{item_id}"
-        candidate = SearchCandidate(id=item_id, title=item_title, similarity=sim, url=url)
+        candidate = SearchCandidate(
+            id=item_id,
+            title=item_title,
+            similarity=sim,
+            url=url,
+            work_item_type=item_type,
+        )
 
         if sim >= config.strong_match_threshold:
             strong.append(candidate)
