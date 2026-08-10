@@ -2,8 +2,8 @@
 Call site: workitem_agent.engine.validator._check_description_quality()
 Expected output: JSON object (no fences, no preamble) matching the schema below
 Placeholders replaced before sending: {description}
-version: 1.0.2
-last_modified: 2026-08-06
+version: 1.0.3
+last_modified: 2026-08-10
 -->
 
 You are evaluating whether a PBI (Product Backlog Item) description gives a developer enough information to understand the problem and act on it.

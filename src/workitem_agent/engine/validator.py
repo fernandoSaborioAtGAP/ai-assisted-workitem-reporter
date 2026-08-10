@@ -25,8 +25,9 @@ from workitem_agent.models import (
     ResolvedTypeConfig,
     ValidationResult,
 )
-from workitem_agent.prompts import load_prompt
 from workitem_agent.telemetry import TelemetryRecorder
+from workitem_agent.witypes import resolve_prompt
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 # Code fence pattern reused from extractor
 _FENCE_RE = re.compile(r"^```[a-z]*\n?(.*?)\n?```$", re.DOTALL)
@@ -35,14 +36,21 @@ _FENCE_RE = re.compile(r"^```[a-z]*\n?(.*?)\n?```$", re.DOTALL)
 def _check_description_quality(
     description: str,
     *,
+    spec: WorkItemTypeSpec,
     model: str,
     api_key: str,
     prompt_name: str,
     attempt: int,
     recorder: TelemetryRecorder,
 ) -> DescriptionQualityResult:
-    """Call the LLM to judge description completeness. See DESIGN §7.3."""
-    template = load_prompt(prompt_name)
+    """Call the LLM to judge description completeness. See DESIGN §7.3.
+
+    The prompt resolves type-local first, falling back to ``common/``. What
+    "complete" means is not universal — a defect report and a piece of planned
+    work are judged on different aspects — so the aspect vocabulary has to be
+    per-type data like every other prompt.
+    """
+    template = resolve_prompt(spec, prompt_name)
     prompt = template.replace("{description}", description)
 
     ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
@@ -155,6 +163,7 @@ def validate(
         try:
             return _check_description_quality(
                 description,
+                spec=tcfg.spec,
                 model=tcfg.llm.description_quality_model,
                 api_key=api_key,
                 prompt_name=quality_prompt,
