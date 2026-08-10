@@ -63,15 +63,15 @@ def test_draft_incomplete_then_recovers(tmp_path: object) -> None:
         patch.object(
             core._ext,
             "extract",
-            side_effect=IncompleteExtractionError(
-                missing={"description", "acceptance_criteria", "tags"},
-                present=["title"],
-                truncated=True,
-            ),
-        ),
-        patch.object(
-            core._ext, "extract_with_feedback", return_value=(_make_draft(), 10, 20)
-        ) as mock_retry,
+            side_effect=[
+                IncompleteExtractionError(
+                    missing={"description", "acceptance_criteria", "tags"},
+                    present=["title"],
+                    truncated=True,
+                ),
+                (_make_draft(), 10, 20),
+            ],
+        ) as mock_extract,
         patch.object(core._lint, "lint", return_value=LinterResult(ok=True)),
         patch.object(core._val, "validate", return_value=ValidationResult(ok=True)),
     ):
@@ -79,8 +79,10 @@ def test_draft_incomplete_then_recovers(tmp_path: object) -> None:
 
     assert resp.status == "ready"
     assert resp.draft is not None
+    # Attempt 1 asks for a fresh extraction, attempt 2 carries the feedback.
+    assert mock_extract.call_args_list[0].kwargs["feedback"] is None
     # Retry was driven by extraction-completeness feedback, not lint/validator findings.
-    feedback_arg = mock_retry.call_args.args[1]
+    feedback_arg = mock_extract.call_args_list[1].kwargs["feedback"]
     assert "acceptance_criteria" in feedback_arg
     assert "cut off" in feedback_arg.lower()
 
@@ -90,10 +92,7 @@ def test_draft_incomplete_all_attempts_returns_needs_info() -> None:
     err = IncompleteExtractionError(
         missing={"description", "acceptance_criteria"}, present=["title"], truncated=True
     )
-    with (
-        patch.object(core._ext, "extract", side_effect=err),
-        patch.object(core._ext, "extract_with_feedback", side_effect=err),
-    ):
+    with patch.object(core._ext, "extract", side_effect=err):
         resp = core.draft([], config=_make_config(max_attempts=2), recorder=_recorder())
 
     assert resp.status == "needs_info"
@@ -110,7 +109,6 @@ def test_validator_warning_does_not_spend_retry_budget() -> None:
     warning = FieldError(field="description", message="…no plain-language opener…")
     with (
         patch.object(core._ext, "extract", return_value=(_make_draft(), 10, 20)) as mock_extract,
-        patch.object(core._ext, "extract_with_feedback") as mock_retry,
         patch.object(core._lint, "lint", return_value=LinterResult(ok=True)),
         patch.object(
             core._val, "validate", return_value=ValidationResult(ok=True, warnings=[warning])
@@ -121,7 +119,7 @@ def test_validator_warning_does_not_spend_retry_budget() -> None:
     assert resp.status == "ready"
     assert resp.warnings == [warning]
     assert mock_extract.call_count == 1
-    mock_retry.assert_not_called()
+    assert mock_extract.call_args.kwargs["feedback"] is None
 
 
 def test_draft_non_incomplete_llm_error_still_raises() -> None:

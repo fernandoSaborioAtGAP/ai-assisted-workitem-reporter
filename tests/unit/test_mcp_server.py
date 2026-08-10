@@ -225,6 +225,27 @@ async def test_pbi_submit_accepts_draft_response_dict():
     assert result["pbi_id"] == 791987
 
 
+async def test_pbi_submit_reports_an_unusable_draft_instead_of_crashing():
+    """``work_item_type`` is required with no default, so a draft dict saved by an
+    older build no longer validates. MCP must answer with data, not a traceback."""
+    from workitem_agent.mcp_server import pbi_submit
+
+    legacy = {
+        "title": "[Elekta-Mosaiq][Zero Stubs] Login crash",
+        "description": "<p>Crash.</p>",
+        "acceptance_criteria": ["Login succeeds with a valid password"],
+        "area_path": "Proj\\Area",
+        "iteration_path": "Proj",
+    }
+    with _mock_ctx(), patch("workitem_agent.mcp_server.core_submit") as mock_submit:
+        result = await pbi_submit(legacy)
+
+    assert result["status"] == "error"
+    assert result["error"] == "invalid draft"
+    assert any(d["loc"] == ("work_item_type",) for d in result["detail"])  # type: ignore[index]
+    mock_submit.assert_not_called()
+
+
 # ── pbi_search ────────────────────────────────────────────────────────────────
 
 

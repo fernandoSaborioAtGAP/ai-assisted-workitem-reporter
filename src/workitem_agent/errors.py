@@ -126,7 +126,7 @@ class LLMError(WorkItemAgentError):
 
 
 class IncompleteExtractionError(LLMError):
-    """Raised when the extractor LLM returns a PBI missing required fields.
+    """Raised when the extractor LLM returns a work item missing required fields.
 
     Distinct from a transport/auth/rate LLMError: this is a recoverable
     model-output problem (often a truncated reply), so core.draft() retries it
@@ -149,12 +149,12 @@ class IncompleteExtractionError(LLMError):
         present_str = ", ".join(present) or "(none)"
         if truncated:
             message = (
-                "The model returned an incomplete PBI: its response was cut off at the "
-                f"output-token limit. Got: {present_str}. Missing: {missing_str}."
+                "The model returned an incomplete work item: its response was cut off at "
+                f"the output-token limit. Got: {present_str}. Missing: {missing_str}."
             )
         else:
             message = (
-                "The model returned an incomplete PBI: it omitted required fields. "
+                "The model returned an incomplete work item: it omitted required fields. "
                 f"Got: {present_str}. Missing: {missing_str}."
             )
         super().__init__(message)

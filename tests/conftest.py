@@ -52,12 +52,16 @@ _DRAFT_DEFAULTS: dict[str, Any] = {
 def make_draft(*, work_item_type: str = DEFAULT_TYPE, **overrides: Any) -> Draft:
     """Build a ``Draft``, overriding any field by keyword.
 
-    ``work_item_type`` is accepted now and applied only once ``Draft`` actually
-    carries the field, so call sites can name a type before the model does.
+    Per-type fields may be passed at the top level (``acceptance_criteria=[...]``,
+    ``repro_steps=[...]``) — ``Draft`` routes anything that is not a universal
+    attribute into ``extras`` itself, so call sites do not have to know which
+    side of the model a field lives on.
     """
-    data: dict[str, Any] = {**_DRAFT_DEFAULTS, **overrides}
-    if "work_item_type" in Draft.model_fields:
-        data["work_item_type"] = work_item_type
+    data: dict[str, Any] = {
+        **_DRAFT_DEFAULTS,
+        **overrides,
+        "work_item_type": work_item_type,
+    }
     return Draft(**data)
 
 

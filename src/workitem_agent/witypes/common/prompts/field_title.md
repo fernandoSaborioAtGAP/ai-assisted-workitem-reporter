@@ -1,9 +1,9 @@
 <!--
 Call site: workitem_agent.witypes.resolve_prompt() via compose_extract_prompt()
 Expected output: a field-rule block interpolated into extract_shell.md
-Placeholders replaced before sending: {subtype_note}
-version: 1.0.0
-last_modified: 2026-08-07
+Placeholders replaced before sending: (none) — {subtype_note} lives in extract_shell.md's Context section
+version: 1.0.2
+last_modified: 2026-08-10
 -->
 
 **title**

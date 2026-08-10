@@ -40,13 +40,12 @@ _TYPE_NAME_PATTERNS = [
 ]
 
 
-# extractor.py and validator.py still carry the PBI wording they were written
-# with; Phase 3A rewrites the extractor around composed prompts and Phase 3B
-# replaces the validator's hand-written rules with the spec-driven loop. The
-# xfails are strict, so finishing either phase turns the test green and forces
-# the marker to be deleted rather than letting the exemption linger.
+# validator.py still carries the PBI wording it was written with; Phase 3B
+# replaces its hand-written rules with the spec-driven loop. The xfail is strict,
+# so finishing that phase turns the test green and forces the marker to be
+# deleted rather than letting the exemption linger — which is how extractor.py's
+# entry came out in Phase 3A.
 _NOT_YET_TYPE_BLIND = {
-    "extractor.py": "de-PBI'd in Phase 3A (composed prompts + spec-built tool schema)",
     "validator.py": "de-PBI'd in Phase 3B (spec-driven rule loop)",
 }
 

@@ -9,13 +9,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import make_draft
+from tests.conftest import make_config, make_draft
 from workitem_agent.cli import (
     _build_parser,
     _cmd_batch,
     _cmd_report,
     _cmd_search,
     _overrides_from_args,
+    _print_preview,
     _process_one,
 )
 from workitem_agent.errors import PbiAgentError
@@ -30,6 +31,7 @@ from workitem_agent.models import (
     SubmitResponseCreated,
     SubmitResponseNoAction,
 )
+from workitem_agent.witypes import load_spec
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -175,7 +177,9 @@ def test_process_one_dry_run_preview_lists_attachments(
     parsed = _make_parsed_input()
     parsed.attachment_paths = [fake_img]
 
-    cfg = MagicMock()
+    # A real config, not a MagicMock: the preview resolves the draft's type to
+    # pick its labels, so this exercises the spec lookup too.
+    cfg = make_config()
     recorder = MagicMock()
 
     with (
@@ -195,6 +199,22 @@ def test_process_one_dry_run_preview_lists_attachments(
     err = capsys.readouterr().err
     assert "Attachments:" in err
     assert "screenshot.png" in err
+
+
+def test_preview_labels_come_from_the_spec(capsys: pytest.CaptureFixture) -> None:
+    """List fields print under their spec ``preview_label`` — "AC1:" for a PBI —
+    so a new type gets a correct preview without touching the CLI."""
+    spec = load_spec("product_backlog_item")
+    draft_obj = make_draft(
+        title="A title", acceptance_criteria=["first criterion", "second criterion"]
+    )
+
+    _print_preview(draft_obj, spec)
+
+    err = capsys.readouterr().err
+    assert "Type:   PBI (Product Backlog Item)" in err
+    assert "  AC1: first criterion" in err
+    assert "  AC2: second criterion" in err
 
 
 # ── _process_one: needs_info + non_interactive ────────────────────────────────

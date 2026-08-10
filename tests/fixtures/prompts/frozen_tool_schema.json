@@ -1,0 +1,14 @@
+{
+  "name": "extract_pbi",
+  "description": "Return the extracted PBI fields.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "title": {"type": "string"},
+      "description": {"type": "string"},
+      "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+      "tags": {"type": "array", "items": {"type": "string"}}
+    },
+    "required": ["title", "description", "acceptance_criteria", "tags"]
+  }
+}

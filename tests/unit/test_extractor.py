@@ -1,14 +1,29 @@
-"""Unit tests for extractor._parse_response and its JSON-extraction fallback."""
+"""Unit tests for the type-blind extractor: tool schema, tool response, streaming.
+
+Prompt composition has its own module, ``test_prompt_composition.py``.
+"""
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from workitem_agent.engine import extractor
-from workitem_agent.engine.extractor import _data_from_tool_response, _parse_response, _tags_note
+from workitem_agent.engine.extractor import (
+    _data_from_tool_response,
+    _tags_note,
+    build_extract_tool,
+)
 from workitem_agent.errors import IncompleteExtractionError, LLMError
-from workitem_agent.prompts import load_prompt
+from workitem_agent.witypes import available_types, load_spec
+
+PBI = load_spec("product_backlog_item")
+FROZEN_TOOL = json.loads(
+    (Path(__file__).parent.parent / "fixtures" / "prompts" / "frozen_tool_schema.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 class _Block:
@@ -35,74 +50,49 @@ _VALID_PAYLOAD = {
     "tags": ["login", "crash"],
 }
 
-_VALID_JSON = json.dumps(_VALID_PAYLOAD)
+
+# ── build_extract_tool ────────────────────────────────────────────────────────
 
 
-def test_clean_json():
-    data = _parse_response(_VALID_JSON, "Extractor")
-    assert data["title"] == _VALID_PAYLOAD["title"]
-    assert data["description"] == _VALID_PAYLOAD["description"]
+def test_tool_schema_matches_the_frozen_one_except_optional_tags():
+    """The spec-built PBI schema reproduces the hand-written one it replaced.
+
+    The single intended difference: ``tags`` is ``required = false`` in the spec,
+    so the model may omit the key instead of costing a retry. ``_build_draft``
+    already defaulted an absent ``tags`` to ``[]``, so no draft changes.
+    """
+    tool = build_extract_tool(PBI)
+    assert tool["description"] == FROZEN_TOOL["description"]
+    assert tool["input_schema"]["properties"] == FROZEN_TOOL["input_schema"]["properties"]
+    assert tool["input_schema"]["required"] == [
+        k for k in FROZEN_TOOL["input_schema"]["required"] if k != "tags"
+    ]
 
 
-def test_fenced_json():
-    fenced = f"```json\n{_VALID_JSON}\n```"
-    data = _parse_response(fenced, "Extractor")
-    assert data["title"] == _VALID_PAYLOAD["title"]
+def test_tool_name_is_derived_from_the_slug():
+    assert build_extract_tool(PBI)["name"] == "extract_product_backlog_item"
 
 
-def test_preamble_then_json():
-    preamble = (
-        "I can see an image is referenced but I cannot view or process the actual image "
-        "content from the placeholder text alone.\n\n"
-        "Since I must not invent information not supported by the input, I will create a "
-        "minimal but valid PBI based solely on what is inferable.\n\n"
-    )
-    raw = preamble + _VALID_JSON
-    data = _parse_response(raw, "Extractor")
-    assert data["title"] == _VALID_PAYLOAD["title"]
-    assert data["acceptance_criteria"] == _VALID_PAYLOAD["acceptance_criteria"]
+@pytest.mark.parametrize("slug", available_types())
+def test_tool_schema_covers_exactly_the_specs_extracted_fields(slug: str):
+    spec = load_spec(slug)
+    tool = build_extract_tool(spec)
+    assert list(tool["input_schema"]["properties"]) == [f.name for f in spec.extract_fields()]
+    assert set(tool["input_schema"]["required"]) == spec.extract_required_keys()
 
 
-def test_preamble_with_nested_json():
-    nested_payload = {
-        "title": "Dashboard timeout on slow networks",
-        "description": '<p>Error: <code>{"status": 504}</code> appears after 30s.</p>',
-        "acceptance_criteria": [
-            "Given slow network, when dashboard loads, then timeout message shown within 5s"
-        ],
-        "tags": ["dashboard", "network"],
-    }
-    raw = "Here is the extracted PBI:\n\n" + json.dumps(nested_payload)
-    data = _parse_response(raw, "Extractor")
-    assert data["title"] == nested_payload["title"]
-    assert "504" in data["description"]
-
-
-def test_no_json_at_all():
-    with pytest.raises(LLMError, match="non-JSON output"):
-        _parse_response("I am unable to extract a PBI from this input.", "Extractor")
-
-
-def test_description_with_unescaped_quotes():
-    # Regression: LLM emitting HTML with unescaped " chars inside a JSON string value.
-    # _parse_response must raise rather than silently return garbage.
-    # The real fix is tool_use (see extractor.py); this test guards the fallback path.
-    bad_json = (
-        '{"title": "T", '
-        '"description": "<p>Use \\"Active\\" not "Active"</p>", '
-        '"acceptance_criteria": ["AC"], "tags": []}'
-    )
-    with pytest.raises(LLMError, match="non-JSON output"):
-        _parse_response(bad_json, "Extractor")
-
-
-def test_missing_required_key():
-    incomplete = json.dumps(
-        {"title": "Something", "description": "Desc", "tags": []}
-        # acceptance_criteria is missing
-    )
-    with pytest.raises(LLMError, match="missing keys"):
-        _parse_response(incomplete, "Extractor")
+@pytest.mark.parametrize("slug", available_types())
+def test_list_fields_become_string_arrays(slug: str):
+    spec = load_spec(slug)
+    properties = build_extract_tool(spec)["input_schema"]["properties"]
+    for spec_field in spec.extract_fields():
+        expected = (
+            {"type": "array", "items": {"type": "string"}}
+            if spec_field.is_list()
+            else {"type": "string"}
+        )
+        if spec_field.kind != "int":
+            assert properties[spec_field.name] == expected, spec_field.name
 
 
 # ── _data_from_tool_response (tool_use path) ──────────────────────────────────
@@ -110,7 +100,7 @@ def test_missing_required_key():
 
 def test_tool_response_complete_returns_data():
     resp = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
-    data = _data_from_tool_response(resp)
+    data = _data_from_tool_response(resp, PBI)
     assert data["title"] == _VALID_PAYLOAD["title"]
 
 
@@ -118,13 +108,23 @@ def test_tool_response_truncated_raises_incomplete_truncated():
     # Reply cut off at the token limit — only the first field survived.
     resp = _Response(_Block({"title": "Partial title"}), stop_reason="max_tokens")
     with pytest.raises(IncompleteExtractionError) as exc_info:
-        _data_from_tool_response(resp)
+        _data_from_tool_response(resp, PBI)
     exc = exc_info.value
     assert exc.truncated is True
-    assert exc.missing == {"description", "acceptance_criteria", "tags"}
+    # `tags` is optional in the spec, so its absence is not a shortfall.
+    assert exc.missing == {"description", "acceptance_criteria"}
     assert exc.present == ["title"]
     # IncompleteExtractionError is a LLMError subclass (existing handlers still catch it).
     assert isinstance(exc, LLMError)
+
+
+def test_tool_response_missing_optional_field_is_accepted():
+    """An omitted optional field no longer burns a retry."""
+    resp = _Response(
+        _Block({"title": "T", "description": "D", "acceptance_criteria": ["AC"]}),
+        stop_reason="end_turn",
+    )
+    assert _data_from_tool_response(resp, PBI)["title"] == "T"
 
 
 def test_tool_response_missing_keys_not_truncated():
@@ -133,7 +133,7 @@ def test_tool_response_missing_keys_not_truncated():
         stop_reason="end_turn",
     )
     with pytest.raises(IncompleteExtractionError) as exc_info:
-        _data_from_tool_response(resp)
+        _data_from_tool_response(resp, PBI)
     exc = exc_info.value
     assert exc.truncated is False
     assert exc.missing == {"acceptance_criteria"}
@@ -142,7 +142,46 @@ def test_tool_response_missing_keys_not_truncated():
 def test_tool_response_non_tool_block_raises_llmerror():
     resp = _Response(_TextBlock(), stop_reason="end_turn")
     with pytest.raises(LLMError, match="Unexpected content block type"):
-        _data_from_tool_response(resp)
+        _data_from_tool_response(resp, PBI)
+
+
+# ── _build_draft routes fields by the spec ───────────────────────────────────
+
+
+def test_build_draft_puts_universals_on_the_model_and_the_rest_in_extras():
+    draft = extractor._build_draft(
+        dict(_VALID_PAYLOAD),
+        spec=PBI,
+        area_path="Proj\\Area",
+        iteration_path="Proj",
+        relations=[],
+    )
+    assert draft.work_item_type == "product_backlog_item"
+    assert draft.title == _VALID_PAYLOAD["title"]
+    assert draft.tags == ["login", "crash"]
+    assert draft.extras == {"acceptance_criteria": _VALID_PAYLOAD["acceptance_criteria"]}
+    # The computed mirror keeps the pre-3A JSON shape for callers.
+    assert draft.acceptance_criteria == _VALID_PAYLOAD["acceptance_criteria"]
+
+
+def test_build_draft_defaults_an_absent_optional_list_to_empty():
+    payload = {k: v for k, v in _VALID_PAYLOAD.items() if k != "tags"}
+    draft = extractor._build_draft(
+        payload, spec=PBI, area_path="A", iteration_path="I", relations=[]
+    )
+    assert draft.tags == []
+
+
+def test_build_draft_strips_whitespace():
+    payload = {**_VALID_PAYLOAD, "title": "  padded  ", "acceptance_criteria": ["  item  "]}
+    draft = extractor._build_draft(
+        payload, spec=PBI, area_path="A", iteration_path="I", relations=[]
+    )
+    assert draft.title == "padded"
+    assert draft.acceptance_criteria == ["item"]
+
+
+# ── tags note ─────────────────────────────────────────────────────────────────
 
 
 def test_tags_note_infer_false_requires_explicit():
@@ -154,30 +193,6 @@ def test_tags_note_infer_false_requires_explicit():
 def test_tags_note_infer_true_allows_inference():
     note = _tags_note(infer=True)
     assert "clearly implied" in note
-
-
-# ── prompt contract ──────────────────────────────────────────────────────────
-
-
-def _description_block(prompt: str) -> str:
-    """Slice out the **description** field-rule block of an extractor prompt."""
-    start = prompt.index("**description**")
-    return prompt[start : prompt.index("**acceptance_criteria**", start)]
-
-
-def test_extract_prompts_require_plain_terms_opening():
-    """Both extractor prompts must ask for the plain-terms opener (DESIGN §7.2)."""
-    for name in ("extract", "extract_retry"):
-        block = _description_block(load_prompt(name))
-        assert "<h3>In plain terms</h3>" in block, name
-        assert "layman terms" in block, name
-
-
-def test_extract_prompts_share_identical_description_rules():
-    """extract.md and extract_retry.md must not drift apart on description rules."""
-    assert _description_block(load_prompt("extract")) == _description_block(
-        load_prompt("extract_retry")
-    )
 
 
 # ── extract() streaming + configurable budget ────────────────────────────────
@@ -223,6 +238,7 @@ def test_extract_streams_and_threads_max_tokens():
     with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
         draft, tok_in, tok_out = extractor.extract(
             ["# file: report.md\nSomething is broken."],
+            spec=PBI,
             llm_model="claude-sonnet-4-6",
             api_key="sk-test",
             area_path="Proj\\Area",
@@ -234,7 +250,7 @@ def test_extract_streams_and_threads_max_tokens():
     assert (tok_in, tok_out) == (100, 50)
     # Reply is streamed (not messages.create) with the configured budget.
     assert captured["max_tokens"] == 32000
-    assert captured["tool_choice"] == {"type": "tool", "name": "extract_pbi"}
+    assert captured["tool_choice"] == {"type": "tool", "name": "extract_product_backlog_item"}
 
 
 def test_extract_default_max_tokens():
@@ -245,6 +261,7 @@ def test_extract_default_max_tokens():
     with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
         extractor.extract(
             ["# file: report.md\nSomething is broken."],
+            spec=PBI,
             llm_model="claude-sonnet-4-6",
             api_key="sk-test",
             area_path="Proj\\Area",
@@ -252,3 +269,43 @@ def test_extract_default_max_tokens():
         )
 
     assert captured["max_tokens"] == extractor._MAX_TOKENS == 16384
+
+
+def test_extract_without_feedback_sends_the_initial_prompt():
+    response = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
+    response.usage = _Usage(1, 1)  # type: ignore[attr-defined]
+    captured: dict[str, object] = {}
+
+    with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
+        extractor.extract(
+            ["evidence"],
+            spec=PBI,
+            llm_model="m",
+            api_key="sk-test",
+            area_path="A",
+            iteration_path="I",
+        )
+
+    prompt = captured["messages"][0]["content"]  # type: ignore[index]
+    assert "A previous extraction attempt was rejected" not in prompt
+
+
+def test_extract_with_feedback_sends_the_retry_prompt():
+    response = _Response(_Block(dict(_VALID_PAYLOAD)), stop_reason="end_turn")
+    response.usage = _Usage(1, 1)  # type: ignore[attr-defined]
+    captured: dict[str, object] = {}
+
+    with patch("anthropic.Anthropic", return_value=_fake_client(response, captured)):
+        extractor.extract(
+            ["evidence"],
+            spec=PBI,
+            llm_model="m",
+            api_key="sk-test",
+            area_path="A",
+            iteration_path="I",
+            feedback="1. [field: title] too short",
+        )
+
+    prompt = captured["messages"][0]["content"]  # type: ignore[index]
+    assert "A previous extraction attempt was rejected" in prompt
+    assert "1. [field: title] too short" in prompt

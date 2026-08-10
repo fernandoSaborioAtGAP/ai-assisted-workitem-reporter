@@ -35,6 +35,7 @@ from workitem_agent.models import AgentConfig, Draft, Relation, ResolvedTypeConf
 from workitem_agent.relations import parse_relations_spec
 from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 from workitem_agent.witypes import available_types
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 
 def _env_with_legacy(name: str, legacy: str, default: str) -> str:
@@ -192,9 +193,19 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _print_preview(draft_obj: Draft, attachment_paths: list[Path] | None = None) -> None:
-    """Print a human-readable preview of the draft to stderr. Required per DESIGN §8.5."""
+def _print_preview(
+    draft_obj: Draft,
+    spec: WorkItemTypeSpec,
+    attachment_paths: list[Path] | None = None,
+) -> None:
+    """Print a human-readable preview of the draft to stderr. Required per DESIGN §8.5.
+
+    The enumerated section is spec-driven: each list field that declares a
+    ``preview_label`` prints as ``AC1:``, ``Repro 1:`` and so on, so a new type
+    gets a correct preview without touching this function.
+    """
     print("\n--- Draft Preview ---", file=sys.stderr)
+    print(f"  Type:   {spec.label} ({spec.ado_name})", file=sys.stderr)
     print(f"  Title:  {draft_obj.title}", file=sys.stderr)
     print(f"  Area:   {draft_obj.area_path}", file=sys.stderr)
     print(f"  Sprint: {draft_obj.iteration_path}", file=sys.stderr)
@@ -203,8 +214,14 @@ def _print_preview(draft_obj: Draft, attachment_paths: list[Path] | None = None)
         print(f"  Links:  {links}", file=sys.stderr)
     if draft_obj.tags:
         print(f"  Tags:   {', '.join(draft_obj.tags)}", file=sys.stderr)
-    for i, criterion in enumerate(draft_obj.acceptance_criteria, 1):
-        print(f"  AC{i}: {criterion}", file=sys.stderr)
+    for spec_field in spec.fields:
+        if not spec_field.is_list() or not spec_field.preview_label:
+            continue
+        value = draft_obj.get(spec_field.name)
+        if not isinstance(value, list):
+            continue
+        for i, item in enumerate(value, 1):
+            print(f"  {spec_field.preview_label}{i}: {item}", file=sys.stderr)
     if attachment_paths:
         print("  Attachments:", file=sys.stderr)
         for p in attachment_paths:
@@ -650,7 +667,8 @@ def _process_one(
     assert draft_response.draft is not None
 
     if show_preview:
-        _print_preview(draft_response.draft, attachment_paths=pending_attachments)
+        preview_spec = resolve_type(cfg, draft_response.draft.work_item_type).spec
+        _print_preview(draft_response.draft, preview_spec, attachment_paths=pending_attachments)
 
     if dry_run:
         return {

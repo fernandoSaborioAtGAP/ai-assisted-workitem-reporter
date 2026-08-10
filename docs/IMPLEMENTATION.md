@@ -15,10 +15,10 @@ This document specifies *how* the Work Item Agent is built. Business logic, conv
 
 | Phase | Status | Notes |
 |---|---|---|
-| Phase 0 — Fork, rename, restructure, clean up | 🔄 In progress | Behaviour-preserving |
-| Phase 1 — Type-spec layer | ⬜ Not started | |
-| Phase 2 — Config resolution + `--type` | ⬜ Not started | |
-| Phase 3A — Spec-drive the draft side | ⬜ Not started | |
+| Phase 0 — Fork, rename, restructure, clean up | ✅ Done | Behaviour-preserving |
+| Phase 1 — Type-spec layer | ✅ Done | Loadable but unwired |
+| Phase 2 — Config resolution + `--type` | ✅ Done | |
+| Phase 3A — Spec-drive the draft side | ✅ Done | Composed PBI prompt is byte-identical to the frozen `extract.md` |
 | Phase 3B — Spec-drive validate/lint/create/WIQL | ⬜ Not started | **Parity gate** |
 | Phase 4 — Bug | ⬜ Not started | |
 | Phase 5 — Feature | ⬜ Not started | |

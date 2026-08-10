@@ -77,6 +77,9 @@ def changed_prompts() -> list[Path]:
     so a brand-new prompt folder arrives as one directory rather than as its
     files. Expand any such entry, or new prompts would be silently skipped the
     first time a type is added.
+
+    Deleted prompts also appear in git status; they are skipped, since there is
+    no file left to stamp.
     """
     out = subprocess.run(
         ["git", "status", "--porcelain"],
@@ -91,7 +94,7 @@ def changed_prompts() -> list[Path]:
         p = (ROOT / rel).resolve()
         if p.is_dir():
             result.update(q for q in p.rglob("*.md") if _under_prompt_root(q))
-        elif p.suffix == ".md" and _under_prompt_root(p):
+        elif p.suffix == ".md" and p.is_file() and _under_prompt_root(p):
             result.add(p)
     return sorted(result)
 

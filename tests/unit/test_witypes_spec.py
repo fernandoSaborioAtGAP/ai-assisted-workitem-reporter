@@ -283,22 +283,10 @@ def test_resolve_prompt_rejects_path_traversal(bad: str) -> None:
         resolve_prompt(spec, bad)
 
 
-# ── prompt partials still match the live extractor prompt ─────────────────────
-
-
-def test_field_partials_are_verbatim_copies_of_the_extractor_prompt() -> None:
-    """Phase 1 duplicates the field rules; this keeps the copies from drifting.
-
-    Phase 3A deletes the monolithic prompt and composes from these partials, at
-    which point this test is replaced by the composition tests.
-    """
-    spec = load_spec("product_backlog_item")
-    live = (
-        Path(__file__).parents[2] / "src" / "workitem_agent" / "prompts" / "extract.md"
-    ).read_text(encoding="utf-8")
-    for spec_field in spec.extract_fields():
-        partial = resolve_prompt(spec, f"field_{spec_field.resolved_prompt_key()}").strip()
-        assert partial in live, f"field_{spec_field.name}.md has drifted from extract.md"
+# Phase 1 kept the partials verbatim-identical to the monolithic prompts/extract.md
+# and a test here policed the copies. Phase 3A deleted that prompt and composes from
+# the partials instead, so parity now lives in tests/unit/test_prompt_composition.py,
+# measured against the frozen fixture rather than a live duplicate.
 
 
 def test_every_prompt_file_carries_a_version_header() -> None:

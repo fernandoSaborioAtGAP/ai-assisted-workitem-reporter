@@ -20,6 +20,7 @@ from typing import cast
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from pydantic import ValidationError as PydanticValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -118,7 +119,16 @@ async def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
     config, recorder = _ctx()
     if "status" in draft and "draft" in draft:
         draft = cast(dict[str, object], draft["draft"])  # unwrap DraftResponse → Draft
-    draft_obj = Draft.model_validate(draft)
+    try:
+        draft_obj = Draft.model_validate(draft)
+    except PydanticValidationError as exc:
+        # `work_item_type` is required with no default, so a draft dict from an
+        # older build lands here. Report it as data rather than crashing the tool.
+        return {
+            "status": "error",
+            "error": "invalid draft",
+            "detail": exc.errors(include_url=False),
+        }
     result = await anyio.to_thread.run_sync(
         lambda: core_submit(draft_obj, config=config, recorder=recorder)
     )

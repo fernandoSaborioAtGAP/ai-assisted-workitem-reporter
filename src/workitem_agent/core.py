@@ -35,6 +35,7 @@ from workitem_agent.models import (
 )
 from workitem_agent.relations import coerce_relations
 from workitem_agent.telemetry import TelemetryRecorder
+from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 logger = logging.getLogger(__name__)
 
@@ -71,18 +72,25 @@ def _format_findings_for_feedback(
     return "\n".join(lines)
 
 
-def _format_extraction_error_feedback(exc: IncompleteExtractionError) -> str:
-    """Build retry-prompt feedback when the previous extraction was incomplete."""
+def _format_extraction_error_feedback(
+    exc: IncompleteExtractionError, spec: WorkItemTypeSpec
+) -> str:
+    """Build retry-prompt feedback when the previous extraction was incomplete.
+
+    The field list comes from the spec: telling a Bug to return acceptance
+    criteria, or omitting repro steps, is exactly the failure this avoids.
+    """
     missing_str = ", ".join(sorted(exc.missing)) or "(none)"
+    all_fields = ", ".join(f.name for f in spec.extract_fields())
     note = (
         "Your previous response was cut off before all fields were produced."
         if exc.truncated
         else "Your previous response omitted required fields."
     )
     return (
-        f"{note} Missing: {missing_str}. Return ALL of: title, description, "
-        "acceptance_criteria, tags. Keep the description focused and concise so the "
-        "complete JSON fits within the response limit."
+        f"{note} Missing: {missing_str}. Return ALL of: {all_fields}. "
+        "Keep the description focused and concise so the complete JSON fits "
+        "within the response limit."
     )
 
 
@@ -165,35 +173,31 @@ def draft(
         # ── Extract ───────────────────────────────────────────────────────────
         ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
         try:
-            if attempt == 1:
-                draft_obj, tok_in, tok_out = _ext.extract(
-                    text_content,
-                    llm_model=tcfg.llm.extractor_model,
-                    api_key=api_key,
-                    area_path=tcfg.area_path,
-                    iteration_path=tcfg.iteration_path,
-                    relations=effective_relations,
-                    require_subtype_tag=tcfg.title.require_subtype_tag,
-                    infer_tags=tcfg.extraction.infer_tags,
-                    max_tokens=tcfg.llm.extractor_max_tokens,
+            # `feedback is None` is what makes this the first attempt's prompt;
+            # any later attempt injects the retry preamble plus the findings.
+            feedback: str | None = None
+            if attempt > 1:
+                feedback = (
+                    _format_extraction_error_feedback(last_extraction_error, tcfg.spec)
+                    if last_extraction_error is not None
+                    else _format_findings_for_feedback(last_linter_findings, last_val_errors)
                 )
-            else:
-                if last_extraction_error is not None:
-                    feedback = _format_extraction_error_feedback(last_extraction_error)
-                else:
-                    feedback = _format_findings_for_feedback(last_linter_findings, last_val_errors)
-                draft_obj, tok_in, tok_out = _ext.extract_with_feedback(
-                    text_content,
-                    feedback,
-                    llm_model=tcfg.llm.extractor_model,
-                    api_key=api_key,
-                    area_path=tcfg.area_path,
-                    iteration_path=tcfg.iteration_path,
-                    relations=effective_relations,
-                    require_subtype_tag=tcfg.title.require_subtype_tag,
-                    infer_tags=tcfg.extraction.infer_tags,
-                    max_tokens=tcfg.llm.extractor_max_tokens,
-                )
+            draft_obj, tok_in, tok_out = _ext.extract(
+                text_content,
+                spec=tcfg.spec,
+                llm_model=tcfg.llm.extractor_model,
+                api_key=api_key,
+                area_path=tcfg.area_path,
+                iteration_path=tcfg.iteration_path,
+                relations=effective_relations,
+                require_subtype_tag=tcfg.title.require_subtype_tag,
+                infer_tags=tcfg.extraction.infer_tags,
+                max_tokens=tcfg.llm.extractor_max_tokens,
+                feedback=feedback,
+            )
+            # A typo'd extras key would otherwise be stored silently and vanish at
+            # create time; the resolved spec is the only place that can catch it.
+            tcfg.spec.validate_extras(draft_obj.extras)
             # Extraction succeeded — clear any prior incomplete-extraction state so
             # a subsequent lint/validator retry uses the right feedback.
             last_extraction_error = None
@@ -206,7 +210,9 @@ def draft(
                 attempt=attempt,
                 ts_start=ts_start,
                 ts_end=ts_end,
-                llm_model=config.llm.extractor_model,
+                # tcfg, not config: a [types.<slug>.llm] override changes which
+                # model actually ran, and telemetry must report the one used.
+                llm_model=tcfg.llm.extractor_model,
                 tokens_in=tok_in,
                 tokens_out=tok_out,
             )
@@ -238,7 +244,8 @@ def draft(
                         field="input",
                         reason=str(exc),
                         prompt=(
-                            f"Automatic extraction couldn't complete this PBI{cut_off}. "
+                            f"Automatic extraction couldn't complete this {tcfg.spec.label}"
+                            f"{cut_off}. "
                             f"It still needs: {missing_str}. Paste a short summary or the key "
                             "details to help it, then press Enter — or Ctrl-C to cancel."
                         ),
@@ -434,13 +441,16 @@ def search(
     recorder: TelemetryRecorder,
     scope: str | None = None,
 ) -> SearchResponse:
-    """Standalone duplicate search without creating a PBI."""
+    """Standalone duplicate search without creating a work item."""
     pat = os.environ[config.azure_devops.pat_env_var]
     client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
     embedding = make_embedding_provider(config.embedding)
 
     area_path = scope or config.defaults.area_path
+    # find_duplicates only reads title and description, so the type here is a
+    # formality. Phase 6 changes its signature and removes this probe entirely.
     probe_draft = Draft(
+        work_item_type=resolve_type(config).slug,
         title=query,
         description="",
         area_path=area_path,

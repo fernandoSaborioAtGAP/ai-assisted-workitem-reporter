@@ -248,7 +248,7 @@ def input_file(tmp_path: Path) -> Path:
     return p
 
 
-_FAKE_DRAFT = Draft(
+_FAKE_DRAFT = make_draft(
     title="Login retry button disabled after failed attempt",
     description="<p>After a failed login the retry button is greyed out.</p>",
     acceptance_criteria=["The retry button is enabled immediately after a failed login attempt"],

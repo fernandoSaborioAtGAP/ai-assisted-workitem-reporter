@@ -15,9 +15,12 @@ See DESIGN §6.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from workitem_agent.errors import ConfigError
 
 # ── Field kinds ───────────────────────────────────────────────────────────────
 
@@ -271,3 +274,40 @@ class WorkItemTypeSpec(BaseModel):
     def render(self, text: str) -> str:
         """Substitute ``{label}`` in rule messages and prompts."""
         return text.replace("{label}", self.label)
+
+    # ── draft conformance ─────────────────────────────────────────────────────
+
+    def validate_extras(self, names: Iterable[str]) -> None:
+        """Raise when a draft carries an ``extras`` key this type does not define.
+
+        ``Draft`` itself cannot do this check: it must not import the type
+        registry (see the architecture invariants in CLAUDE.md), so a typo'd key
+        would otherwise be stored silently and vanish at create time. This turns
+        it into an error at the one boundary that holds a resolved spec.
+        """
+        unknown = sorted(set(names) - {f.name for f in self.fields})
+        if unknown:
+            known = ", ".join(f.name for f in self.fields)
+            raise ConfigError(
+                f"Draft for '{self.slug}' carries field(s) this type does not define: "
+                f"{', '.join(unknown)}. Known fields: {known}."
+            )
+
+    def text_pairs(self, get: Callable[[str], object]) -> list[tuple[str, str]]:
+        """Flatten every lintable field into ``(field name, text)`` pairs.
+
+        List fields contribute one pair per item, so the linter's deny-list rules
+        run over each element separately. ``get`` is normally ``Draft.get``.
+        """
+        pairs: list[tuple[str, str]] = []
+        for spec_field in self.fields:
+            if not spec_field.lintable:
+                continue
+            value = get(spec_field.name)
+            if value is None:
+                continue
+            if isinstance(value, list):
+                pairs.extend((spec_field.name, str(item)) for item in value)
+            else:
+                pairs.append((spec_field.name, str(value)))
+        return pairs

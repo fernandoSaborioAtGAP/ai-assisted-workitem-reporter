@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from workitem_agent.witypes.spec import WorkItemTypeSpec
 
@@ -62,15 +62,82 @@ class Relation(BaseModel):
 # ── Draft model (DESIGN §8.2) ─────────────────────────────────────────────────
 
 
+#: Universal value-bearing fields — every ADO work item type has them, so they stay
+#: typed attributes instead of living in ``extras``. ``relations``/``attachments`` are
+#: excluded because they are not spec fields and carry non-scalar values.
+_UNIVERSAL_VALUE_FIELDS: frozenset[str] = frozenset(
+    {"title", "description", "area_path", "iteration_path", "tags"}
+)
+
+
 class Draft(BaseModel):
+    """A drafted work item, before submission.
+
+    The universals above are typed because every ADO type has them. Per-type
+    fields — acceptance criteria, repro steps, system info — live in ``extras``,
+    keyed by the ``FieldSpec.name`` of the type named in ``work_item_type``.
+
+    ``work_item_type`` is required with no default: MCP is stateless, so a submit
+    call must be able to resolve the type spec from the draft alone. A default
+    would quietly post a Bug draft to the Product Backlog Item endpoint.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    work_item_type: str
     title: str
     description: str
-    acceptance_criteria: list[str] = Field(default_factory=list)
     area_path: str
     iteration_path: str
     tags: list[str] = Field(default_factory=list)
     relations: list[Relation] = Field(default_factory=list)
     attachments: list[str] = Field(default_factory=list)
+    extras: dict[str, str | int | list[str]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _absorb_unknown_keys(cls, data: object) -> object:
+        """Route non-universal top-level keys into ``extras``.
+
+        Two callers depend on this. ``model_dump()`` emits ``acceptance_criteria``
+        as a computed field, so a dump-then-validate round-trip — which MCP submit
+        performs — hands it back at the top level. And a draft dict saved by an
+        older build carries every field at the top level. Both land in ``extras``
+        instead of tripping ``extra="forbid"``.
+        """
+        if not isinstance(data, dict):
+            return data
+        known = set(cls.model_fields)
+        stray = {k: v for k, v in data.items() if k not in known}
+        if not stray:
+            return data
+        declared_extras = data.get("extras") or {}
+        if not isinstance(declared_extras, dict):
+            return data
+        # An explicit ``extras`` entry wins over a stray top-level key of the same name.
+        merged = {**stray, **declared_extras}
+        return {**{k: v for k, v in data.items() if k in known}, "extras": merged}
+
+    def get(self, name: str) -> str | int | list[str] | None:
+        """Read a field by spec name, whether it is a universal attribute or an extra.
+
+        The single accessor that lets the validator, linter and ADO patch builder
+        loop over ``spec.fields`` without knowing which side a field lives on.
+        """
+        if name in _UNIVERSAL_VALUE_FIELDS:
+            value: str | int | list[str] = getattr(self, name)
+            return value
+        return self.extras.get(name)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def acceptance_criteria(self) -> list[str]:
+        """Mirror of ``extras["acceptance_criteria"]``, kept so the dumped JSON shape
+        is unchanged for callers written against the PBI-only build. Removed in
+        Phase 7 along with the other back-compat aliases.
+        """
+        value = self.extras.get("acceptance_criteria", [])
+        return [str(item) for item in value] if isinstance(value, list) else []
 
 
 # ── MissingField (DESIGN §8.2) ────────────────────────────────────────────────
