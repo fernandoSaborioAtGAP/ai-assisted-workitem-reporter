@@ -389,7 +389,7 @@ def submit(
         top = same_type[0]
         try:
             existing_items = asyncio.run(fetch_work_items(client, [top.id]))
-            existing_pbi: dict[str, object] = existing_items[0] if existing_items else {}
+            existing_item: dict[str, object] = existing_items[0] if existing_items else {}
             new_report: dict[str, object] = {
                 "title": draft_obj.title,
                 "description": draft_obj.description,
@@ -398,7 +398,7 @@ def submit(
 
             ts_start = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
             adds_new_info, summary = judge_novelty(
-                existing_pbi,
+                existing_item,
                 new_report,
                 llm_model=config.llm.novelty_judge_model,
                 api_key=api_key,
@@ -510,7 +510,7 @@ def _link_cross_type_matches(
     return True
 
 
-# Floor similarity for standalone pbi_search.  Below this score the candidate is
+# Floor similarity for standalone workitem_search.  Below this score the candidate is
 # a WIQL keyword-coincidence (e.g. "patient" inside "SetPatientBarheight"), not a
 # real semantic match.  0.3 sits between observed noise (0.18) and the weakest
 # legitimate hit (0.62) seen in testing.

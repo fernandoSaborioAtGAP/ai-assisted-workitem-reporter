@@ -48,17 +48,17 @@ def _parse_judgment(raw: str) -> tuple[bool, str | None]:
 
 
 def judge_novelty(
-    existing_pbi: dict[str, object],
+    existing_item: dict[str, object],
     new_report: dict[str, object],
     *,
     llm_model: str,
     api_key: str,
     recorder: TelemetryRecorder,
 ) -> tuple[bool, str | None]:
-    """Determine if new_report adds information not present in existing_pbi.
+    """Determine if new_report adds information not present in existing_item.
 
     Args:
-        existing_pbi: Full ADO work item dict (with "fields" sub-dict).
+        existing_item: Full ADO work item dict (with "fields" sub-dict).
         new_report: Dict with "title" and "description" keys.
         llm_model: Anthropic model ID to use.
         api_key: Anthropic API key.
@@ -71,8 +71,8 @@ def judge_novelty(
         LLMError: On API error or unparseable response.
     """
     fields: dict[str, object] = {}
-    if isinstance(existing_pbi.get("fields"), dict):
-        fields = existing_pbi["fields"]  # type: ignore[assignment]
+    if isinstance(existing_item.get("fields"), dict):
+        fields = existing_item["fields"]  # type: ignore[assignment]
 
     existing_title = str(fields.get("System.Title", "")).strip()
     existing_description = str(fields.get("System.Description", "")).strip()

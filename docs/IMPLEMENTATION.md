@@ -23,7 +23,7 @@ This document specifies *how* the Work Item Agent is built. Business logic, conv
 | Phase 4 — Bug | ✅ Done | Zero lines changed in `engine/` or `ado/` — the seam proof |
 | Phase 5 — Feature | ✅ Done | First type to override a judged prompt; again zero `engine/` changes |
 | Phase 6 — Cross-type duplicate awareness | ✅ Done | Searches across types; appends only within one |
-| Phase 7 — Surfaces and docs | ⬜ Not started | |
+| Phase 7 — Surfaces and docs | ✅ Done | DESIGN §6 rewritten as the type-spec reference |
 
 ---
 
@@ -130,7 +130,7 @@ Python 3.12+ is required for stable `tomllib`, better type system features, and 
 
 ```toml
 [project]
-name = "pbi-agent"
+name = "workitem-agent"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
@@ -159,6 +159,9 @@ dev = [
 ]
 
 [project.scripts]
+workitem-report = "workitem_agent.cli:main"
+workitem-agent-mcp = "workitem_agent.mcp_server:main"
+# Deprecated aliases kept so existing invocations keep working after the rename.
 pbi-report = "workitem_agent.cli:main"
 pbi-agent-mcp = "workitem_agent.mcp_server:main"
 
@@ -180,7 +183,7 @@ Onboarding is three commands:
 
 ```bash
 git clone <repo>
-cd pbi-agent
+cd workitem-agent
 uv sync
 ```
 
@@ -238,7 +241,7 @@ Developers copy this to `.env` (gitignored) and fill in real values. The `.env` 
 
 ### 5.4 First-run check
 
-`pbi-report --check` validates:
+`workitem-report --check --type <slug>` validates:
 
 - Config file exists and parses
 - `ADO_PAT` is set and authenticates against the configured project
@@ -280,7 +283,7 @@ Three tiers, each with its own gate.
 | Tier | Scope | Tooling | Gate |
 |---|---|---|---|
 | **Unit** | Pure functions: config loader, validator, input parser, WIQL builder, embedding cosine math | `pytest`, no network | Every commit |
-| **Integration** | Full flows with ADO and LLM mocked: `pbi_draft` → `pbi_submit` end-to-end | `pytest` + `respx` for httpx mocks, mocked Anthropic client | Every commit |
+| **Integration** | Full flows with ADO and LLM mocked: `workitem_draft` → `workitem_submit` end-to-end | `pytest` + `respx` for httpx mocks, mocked Anthropic client | Every commit |
 | **Smoke (end-to-end)** | Hits a real ADO test project | Gated behind `RUN_SMOKE_TESTS=1` env var | Manual / nightly only |
 
 ### 7.1 Coverage targets
@@ -301,7 +304,7 @@ Live in `tests/fixtures/`:
 
 ### 7.3 Smoke test project
 
-A dedicated ADO project (separate from production) is used for smoke tests. Created PBIs are tagged `smoke-test` and a cleanup script deletes them after each run.
+A dedicated ADO project (separate from production) is used for smoke tests. Created work items are tagged `smoke-test` and a cleanup script deletes them after each run.
 
 ---
 
@@ -433,11 +436,11 @@ Source-only for v1. No PyPI publish, no internal package registry.
 
 ```bash
 git clone <repo>
-cd pbi-agent
+cd workitem-agent
 uv sync
 ```
 
-Then `uv run pbi-report` or `uv run pbi-agent-mcp`. Alternatively `uv pip install -e .` inside an activated venv.
+Then `uv run workitem-report` or `uv run workitem-agent-mcp`. Alternatively `uv pip install -e .` inside an activated venv.
 
 ### 10.2 Versioning
 
@@ -501,7 +504,7 @@ Two transport modes, selected by flag. Same tool implementations.
 ### 12.1 stdio mode (default)
 
 ```bash
-pbi-agent-mcp --transport stdio
+workitem-agent-mcp --transport stdio
 ```
 
 Subprocess managed by the MCP client (Claude Desktop, Claude Code). Reads JSON-RPC on stdin, writes on stdout, logs to stderr. Single user, single session. This is the local-use mode.
@@ -509,7 +512,7 @@ Subprocess managed by the MCP client (Claude Desktop, Claude Code). Reads JSON-R
 ### 12.2 HTTP mode
 
 ```bash
-pbi-agent-mcp --transport http --port 3000 --auth-token-env-var MCP_AUTH_TOKEN
+workitem-agent-mcp --transport http --port 3000 --auth-token-env-var MCP_AUTH_TOKEN
 ```
 
 Long-running server on the given port. Bearer-token auth via the env var named in `--auth-token-env-var`. No CORS in v1 (assumed single-user / trusted-network). Use this when calling the agent from Claude.ai or from a remote machine.
@@ -537,7 +540,7 @@ Both modes back onto the same `core.py` functions. The transport adapter is the 
 | Smoke tests gated behind env var | Real ADO calls are slow and have side effects; never run by default |
 | Coverage targets vary by module | Pure logic gets 80%; glue code gets 60%; embedded third-party libs get 50%. Strict uniform targets create incentive to test the wrong things |
 | Eight vertical phases | Each produces a runnable agent; alternative (horizontal layers) would mean weeks before first useful run |
-| Prompts as `.md` files under `src/workitem_agent/prompts/` | Matches DESIGN §3.4; reviewable in PRs; loader is a one-function module; no template engine needed in v1 (plain string read) |
+| Prompts as `.md` files under `src/workitem_agent/witypes/` | Matches DESIGN §3.4; reviewable in PRs; loader is a one-function module; no template engine needed in v1 (plain string read) |
 | Telemetry JSONL via stdlib only (`json` + `open`) | Same logic as keeping `logging` stdlib — one less dependency. JSONL is grep-/jq-friendly. Append-mode writes are atomic for short records on POSIX and Windows |
 | Monthly-rolled telemetry file rather than per-invocation | Per-invocation files create thousands of tiny files; monthly is cheap to grep and easy to archive |
 | Cost table maintained in `telemetry.py` | One place to update on Anthropic pricing changes; missing models degrade gracefully to `usd_cost: null` rather than failing the run |

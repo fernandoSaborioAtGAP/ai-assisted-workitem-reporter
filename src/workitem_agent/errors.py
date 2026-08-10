@@ -1,4 +1,4 @@
-"""Exception hierarchy for pbi-agent."""
+"""Exception hierarchy for workitem-agent."""
 
 from __future__ import annotations
 

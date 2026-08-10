@@ -1,9 +1,12 @@
-# PBI Agent — Design Document
+# Work Item Agent — Design Document
 
-**Status**: Draft for implementation
+**Status**: Authoritative
 **Target consumer**: Claude Code
+**Supersedes**: `docs/archive/DESIGN-pbi-v1.md`, the PBI-only design this was rewritten from
 
-This document specifies the design of an AI-powered agent that reports Product Backlog Items (PBIs) to Azure DevOps. It captures decisions made during the design phase and is the authoritative reference for implementation. Implementation-level concerns (project layout, dependency versions, test strategy) belong in a separate implementation plan document.
+This document specifies the design of an AI-powered agent that reports work items — Product Backlog Items, Bugs and Features — to Azure DevOps. It captures decisions made during the design phase and is the authoritative reference for implementation. Implementation-level concerns (project layout, dependency versions, test strategy) belong in `IMPLEMENTATION.md`.
+
+The organising principle is a hard split between **type-blind engine code** and **per-type data**. Everything that differs between a Bug and a Feature — which fields exist, what validates them, how they map to ADO, how the model is prompted for them — is data under `witypes/<slug>/`, and §6 is where that data model is specified. Read §6 before changing anything about a type.
 
 ---
 
@@ -11,17 +14,23 @@ This document specifies the design of an AI-powered agent that reports Product B
 
 ### 1.1 Purpose
 
-The agent takes a freeform description of a software issue — provided via chat, a markdown file, or a directory of files — and produces a well-formed PBI in an Azure DevOps project. Before creating a new PBI, it searches existing work items for semantic duplicates and either appends new information to an existing PBI or surfaces weak matches alongside a newly created one.
+The agent takes a freeform description of a software issue or request — provided via chat, a markdown file, or a directory of files — and produces a well-formed work item in an Azure DevOps project. Before creating one, it searches existing work items for semantic duplicates and either appends new information to an existing item of the same type or surfaces matches alongside a newly created one.
+
+The work item type is always an **explicit caller choice** (`--type bug`, or the MCP `type` argument), never inferred from the evidence. Type selection is the most consequential decision in a run, and a wrong guess writes to the wrong ADO endpoint; making it explicit keeps it visible and reviewable.
 
 ### 1.2 Glossary
 
-- **PBI** — Product Backlog Item, a work item type in Azure DevOps.
+- **PBI** — Product Backlog Item, one of the Azure DevOps work item types the agent creates.
+- **Work item type** — an ADO type such as `Product Backlog Item`, `Bug` or `Feature`. Referred to internally by a **slug** (`product_backlog_item`, `bug`, `feature`).
+- **Spec** — the data file describing one type: its fields, rules, ADO field map and prompts. Lives at `witypes/<slug>/spec.toml`. See §6.
 - **ADO** — Azure DevOps.
 - **WIQL** — Work Item Query Language, Azure DevOps's SQL-like query language.
 - **PAT** — Personal Access Token, the credential format used to authenticate against ADO.
 - **MCP** — Model Context Protocol, the protocol used to expose tools to Claude clients.
 - **Embedding** — A vector representation of text used for semantic similarity comparison.
-- **Novelty judge** — An LLM call that determines whether new content adds information not present in an existing PBI.
+- **Novelty judge** — An LLM call that determines whether new content adds information not present in an existing work item.
+- **Rule primitive** — one named, parameterised check (`min_words_each`, `non_empty_list`, …) that a spec selects for a field. The vocabulary is closed; see §6.2.
+- **Shaper** — the function turning a draft value into the value ADO expects for a field (`html_ul_li`, `semicolon_join`, …). See §10.5.
 
 ---
 
@@ -29,16 +38,20 @@ The agent takes a freeform description of a software issue — provided via chat
 
 ### 2.1 Goals
 
-- Convert a freeform issue description (chat or file/directory input) into a well-formed PBI in a configurable Azure DevOps project.
+- Convert a freeform issue description (chat or file/directory input) into a well-formed work item, of a caller-chosen type, in a configurable Azure DevOps project.
+- Support Product Backlog Item, Bug and Feature, each independently adjustable — own fields, own ADO field map, own validation rules, own prompt guidance — with a seam that makes adding a further type a data change rather than a code change (§6.4).
 - Refuse to submit when required fields cannot be inferred from input; ask the user, accumulate answers, then submit (strict validation mode).
-- Search existing work items semantically before creating; if a strong match is found and the new report contains new information, append to the Discussion section of the existing PBI instead of creating a duplicate.
-- Surface weak matches to the user while still creating a new PBI.
+- Search existing work items semantically before creating; if a strong match **of the same type** is found and the new report contains new information, append to the Discussion section of that item instead of creating a duplicate.
+- Surface weak matches, and strong matches of a *different* type, to the user while still creating the new item (§9.5).
 - Return a structured report describing the action taken (created, appended, or no-op) including the work item URL.
 - Expose functionality through two equivalent entry points: an MCP server (callable from Claude apps) and a thin CLI wrapper, both backed by a shared core library.
 
 ### 2.2 Non-goals (v1)
 
-- Only the `Product Backlog Item` work item type is supported. No `Task`, `Bug` (as a separate type), or `Feature` creation.
+- Work item types are limited to those with a shipped spec under `witypes/`. Today that is `Product Backlog Item`, `Bug` and `Feature`. Adding another is a data change (§6.4), not a code change, but it is still a change someone has to make — the agent will not invent a type it has no spec for.
+- The type is chosen by the caller and never inferred from the evidence.
+- Per-type ADO **workflow** is not modelled. State and reason transitions, and the rules governing them, are left to ADO: every item is created in the type's default state and the agent never moves it.
+- Config tunes shipped types; it cannot define new ones or invent rules. The rule vocabulary is a closed union (§6.2) so an unrecognised rule fails when the spec loads rather than halfway through a run.
 - Only one Azure DevOps organization and project per agent invocation. Multi-tenant support is out of scope.
 - No editing of existing PBIs beyond appending to the Discussion section.
 - No automatic assignment of work items, no priority setting, no sprint placement beyond defaults.
@@ -190,22 +203,39 @@ Any value not in the table passes through unchanged, so a raw reference name (e.
 
 ### 4.3 Precedence
 
-For any individual field, the effective value follows:
+For any individual setting, the effective value follows five levels,
+highest first:
 
 ```
 CLI flag / MCP tool argument
-    > config file
-    > prompt the user (strict mode)
+    > [types.<slug>].<key>            per-type table
+    > [defaults] / [title] / ...      global blocks
+    > witypes/<slug>/spec.toml        the spec's own [defaults]
+    > the model default
 ```
 
-> **Partially implemented.** Relations are overridable per invocation; other fields are not yet. The CLI exposes `--relations`, and the MCP `pbi_draft` `overrides` argument is now honored by `core.draft()` for its `relations` key. Still pending: field-override flags for area path / iteration / parent (`--area-path`, `--parent`) and their `overrides` keys — for those fields the effective value remains the config-file value (or, in strict mode, a prompt). Tracked in `BACKLOG.md`.
+`config.resolve_type()` is the single place this is collapsed, producing one
+`ResolvedTypeConfig` that every downstream stage reads. Stages must not
+re-resolve a type themselves — two call sites disagreeing about the effective
+settings is exactly the bug the single entry point prevents, and a test enforces
+it. The per-type table may override any of `area_path`, `iteration_path`,
+`relations`, `dup_search_types`, `constants`, and partial sub-tables for `title`,
+`duplicate_detection`, `extraction` and `llm`. An unknown slug in a `[types.x]`
+table is a startup `ConfigError` listing the valid ones, not a silently ignored
+section. `enabled = false` makes `--type <slug>` a clean CLI error.
+
+For a *field value* (as opposed to a setting), the tail of the chain is
+unchanged: when no level supplies one and the field is required, strict mode
+prompts the user.
+
+> **Partially implemented.** Relations are overridable per invocation; other fields are not yet. The CLI exposes `--relations`, and the MCP `workitem_draft` `overrides` argument is now honored by `core.draft()` for its `relations` key. Still pending: field-override flags for area path / iteration / parent (`--area-path`, `--parent`) and their `overrides` keys — for those fields the effective value remains the config-file value (or, in strict mode, a prompt). Tracked in `BACKLOG.md`.
 
 Relations override (implemented):
 
-- CLI: `pbi-report ./issue.md --relations 'parent:760879,affects:772322'` — comma-separated `<relation>:<id>` pairs (a bare `<id>` defaults to `related`). The flag *replaces* `[defaults].relations` for that run; `--relations ''` creates the PBI with no links.
-- MCP: `pbi_draft(input, overrides={"relations": [{"id": 760879, "relation": "parent"}]})`.
+- CLI: `workitem-report ./issue.md --relations 'parent:760879,affects:772322'` — comma-separated `<relation>:<id>` pairs (a bare `<id>` defaults to `related`). The flag *replaces* `[defaults].relations` for that run; `--relations ''` creates the PBI with no links.
+- MCP: `workitem_draft(input, overrides={"relations": [{"id": 760879, "relation": "parent"}]})`.
 
-Example (intended, not yet built): `pbi-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` would override the configured area path and parent for that invocation only.
+Example (intended, not yet built): `workitem-report ./issue.md --area-path 'Some\Other\Path' --parent 999999` would override the configured area path and parent for that invocation only.
 
 ---
 
@@ -215,24 +245,24 @@ Example (intended, not yet built): `pbi-report ./issue.md --area-path 'Some\Othe
 
 The MCP server exposes three tools (full contracts in §8.1):
 
-- `pbi_draft(input, attachments=[], overrides={})` — parses input, returns either a structured draft or a list of missing fields with prompts.
-- `pbi_submit(draft)` — validates a finalized draft, runs duplicate search, then either creates or updates a PBI. Returns a structured result.
-- `pbi_search(query, scope=null)` — standalone duplicate search; returns candidates with similarity scores without committing to any action.
+- `workitem_draft(input, attachments=[], overrides={})` — parses input, returns either a structured draft or a list of missing fields with prompts.
+- `workitem_submit(draft)` — validates a finalized draft, runs duplicate search, then either creates or updates a PBI. Returns a structured result.
+- `workitem_search(query, scope=null)` — standalone duplicate search; returns candidates with similarity scores without committing to any action.
 
 The validation loop is driven by the client (Claude). The server is stateless: every call carries the full draft state.
 
 ### 5.2 Mode B — CLI
 
 ```
-pbi-report ./issue.md              # one file → one PBI
-pbi-report ./issue-folder/         # one folder → one PBI
-pbi-report --batch ./issues/       # folder of folders → many PBIs
-pbi-report --dry-run ./issue.md    # show draft, do not submit
-pbi-report --non-interactive ./issue.md   # fail on missing fields rather than prompt
-pbi-report --json ./issue.md       # emit raw JSON result for scripting
-pbi-report --search ./notes.md     # find related existing PBIs (no PBI created)
-pbi-report --search ./issue-dir/   # same, from a directory
-pbi-report --search "login 500"    # same, from an inline text query
+workitem-report ./issue.md              # one file → one PBI
+workitem-report ./issue-folder/         # one folder → one PBI
+workitem-report --batch ./issues/       # folder of folders → many PBIs
+workitem-report --dry-run ./issue.md    # show draft, do not submit
+workitem-report --non-interactive ./issue.md   # fail on missing fields rather than prompt
+workitem-report --json ./issue.md       # emit raw JSON result for scripting
+workitem-report --search ./notes.md     # find related existing PBIs (no PBI created)
+workitem-report --search ./issue-dir/   # same, from a directory
+workitem-report --search "login 500"    # same, from an inline text query
 ```
 
 `--search` is a read-only mode: no LLM extraction, no ADO writes. It calls `core.search()` directly, which uses the same WIQL + semantic embedding pipeline as duplicate detection but with a lower similarity floor (0.3 vs 0.65) to surface borderline matches useful for exploration. Output: ranked table of candidates to stdout; `--json` emits `{"status": "search_results", "query": "...", "candidates": [...]}`. Mutually exclusive with `--dry-run`, `--batch`, and `--non-interactive`.
@@ -259,20 +289,190 @@ For **batch mode** (`--batch`), every immediate subdirectory is treated as its o
 
 ---
 
-## 6. PBI Schema
+## 6. Work Item Types
 
-| Field | Required | Source / default | Notes |
+This is the heart of the design. Everything that differs between one ADO work
+item type and another is **data**, described here, loaded from
+`src/workitem_agent/witypes/<slug>/spec.toml`. The pipeline that consumes it —
+extractor, validator, linter, patch builder — never names a type.
+
+Three invariants hold this in place, each enforced by a test:
+
+1. `engine/` must never name a work item type.
+2. `witypes/` contains no behaviour — only `*.toml`, `*.md` and the two loader modules.
+3. Adding a type touches `witypes/<slug>/` and fixtures only.
+
+If you find yourself editing `engine/` or `ado/workitems.py` to add a type, stop:
+the seam is wrong, and the answer is a new rule primitive or shaper (both closed
+registries, §6.2 and §10.5), not a branch in the pipeline.
+
+### 6.1 The spec model
+
+A spec has three parts: what the type *is*, what fields it *has*, and what
+prompts describe it.
+
+**`WorkItemTypeSpec`** — the type itself:
+
+| Key | Meaning |
+|---|---|
+| `slug` | Registry key and `--type` value. Taken from the directory name; the file may not override it |
+| `ado_name` | The ADO work item type name, e.g. `Product Backlog Item`. Drives the create endpoint (§10.3) |
+| `label` | Short user-facing name (`PBI`, `Bug`) used in messages and prompts. `{label}` renders it inside rule text |
+| `include` | Field names pulled from `common/fields.toml`, **in patch order** |
+| `fields` | Fully resolved fields, in patch order. An inline `[[fields]]` entry whose name also appears in `include` overrides it *in place*; an inline-only field is appended |
+| `narrative_field` | The field the LLM quality judge inspects (§7.3). Defaults to `description` |
+| `title_field` | The field carrying the title. Defaults to `title` |
+| `dup_search_types` | ADO type names this type considers its own kind when searching for duplicates (§9) |
+| `constants` | ADO fields written with a fixed value on every create, keyed by reference name (§10.5) |
+| `defaults` | Level-4 config defaults for this type: `require_subtype_tag`, `title_prepend` (§4.3) |
+
+**`FieldSpec`** — one field:
+
+| Key | Meaning |
+|---|---|
+| `name` | The draft key. Universal names (`title`, `description`, `tags`, `area_path`, `iteration_path`) live as typed attributes on `Draft`; everything else lives in `Draft.extras` |
+| `kind` | `string`, `html`, `string_list` or `int`. Drives the tool-schema type and the coercion applied to the model's answer |
+| `label`, `item_label` | User-facing names for the field and for one element of a list field (`Acceptance criteria` / `Criterion`), used in validation messages |
+| `ado_field` | ADO reference name. Empty means the field is not persisted directly |
+| `required` | Whether the extractor's tool schema demands it, and whether the linter flags it empty. **Not** what produces the "is empty" validation message — see the note below |
+| `extract` | Whether the field appears in the extractor's tool schema at all. `false` for config-sourced fields like `area_path`, so the model cannot invent a destination |
+| `lintable` | Whether the deny-list rules (§7.1) run over the value |
+| `shaper` | Name of the draft-value to ADO-value function (§10.5) |
+| `omit_if_empty` | Skip the ADO patch operation entirely when the value is empty, rather than writing an empty one |
+| `rules` | Ordered list of rule entries (§6.2) |
+| `lint` | Extra per-field lint rules; today only `no_duplicate_items` |
+| `prompt_key` | Basename of the prompt partial describing this field. Defaults to `name` |
+| `preview_label` | Prefix used when previewing a list field on the CLI (`AC1:`, `Repro 1:`) |
+| `missing_prompt` | Question shown to the user when the field is missing |
+| `llm_description` | Optional per-field `description` in the extractor tool schema |
+
+**Emptiness is expressed as a rule, not derived from `required`.** A field that
+must not be empty says so with `non_empty_list`, `non_empty_string` or
+`min_chars`, so each field has exactly one message for being empty and that
+message can be worded for the type. `required` drives the tool schema and the
+linter only.
+
+### 6.2 The rule vocabulary
+
+`rules` is a **closed discriminated union**: an unrecognised `rule` name, or a
+known rule missing a required parameter, fails when the spec is loaded rather
+than mid-run. Each entry is `{ rule = "<name>", severity = "error" | "warning",
+message = "...", suggestion = "...", ...params }`; `message` and `suggestion`
+override the primitive's built-in text and may contain `{label}`.
+
+| Primitive | Params | Applies to | Checks |
 |---|---|---|---|
-| `title` | ✓ | LLM-extracted | After applying `[title].prepend`, must follow `[Prepend][SubType] short description` when `require_subtype_tag = true` |
-| `area_path` | ✓ | Config default, overridable per invocation | Must resolve to a valid area in the project |
-| `iteration_path` | ✓ | Config default, overridable per invocation | Must resolve to a valid iteration in the project |
-| `description` | ✓ | LLM-extracted from input + embedded attachments | Rich text/HTML; images referenced by attachment URL. Opens with a short plain-language section — one `<h3>In plain terms</h3>` heading plus a single 2–4 sentence `<p>`, no code identifiers and no `file:line` — which introduces, and never replaces, the faithful conversion of the input narrative that follows |
-| `acceptance_criteria` | ✓ | LLM-extracted | Bullet list, minimum 1 item, each ≥ 5 words |
-| `tags` | ✗ | LLM-suggested from input content | Semicolon-separated in ADO; alphanumeric + spaces, ≤ 40 chars each |
-| `relations` | ✗ | Config default or per-invocation override | List of `{ id, relation }` links to other work items; `relation` is a friendly alias (§4.2) or raw ADO link reference name, defaulting to `related`. Not pre-validated |
-| `effort` | ✗ | Not set at report time | Filled by team during refinement |
-| `state` | (auto) | `New` on create | Not user-provided |
-| `reason` | (auto) | `New` on create | Not user-provided |
+| `length_between` | `min`, `max` | string | Character count is within range |
+| `bracket_subtype_after_prepend` | — | string | After the configured prepend, the title opens with `[Tag]` followed by text. No-op when `require_subtype_tag = false` |
+| `min_chars` | `min` | string, html | At least `min` characters |
+| `plain_terms_opener` | — | html | Opens with a plain-language "In plain terms" section (§7.2). Defaults to `severity = "warning"` |
+| `llm_description_quality` | `prompt` | html | Delegates to the LLM judge (§7.3), using the named prompt resolved type-local first |
+| `non_empty_list` | — | string_list | At least one non-blank item |
+| `min_words_each` | `n` | string_list | Every item has at least `n` words |
+| `non_empty_string` | — | string | Non-blank after stripping |
+| `tag_charset` | `max_len` | string_list | Each item is within `max_len` chars, alphanumeric + spaces. Defaults to `severity = "warning"` |
+
+**Severity** decides the bucket: `error` blocks submission and drives
+re-extraction; `warning` is reported and submitted anyway.
+
+**Rule order matters.** Within a field, the first rule that produces an *error*
+stops that field's remaining rules. Put the size/emptiness gate first: a
+three-character title has nothing useful to say about its subtype tag, and
+piling derived complaints into the retry feedback makes the model fix the wrong
+thing. Warnings never stop anything.
+
+`engine/rules.py` implements the primitives as pure functions of
+`(value, field, rule, context)`. The one rule needing an LLM receives a callable
+on its `RuleContext`, so the rule layer imports no HTTP or model library and is
+testable with no network and no mocks.
+
+### 6.3 The shipped types
+
+Fields are listed in patch order. "Config" means the value is supplied by
+configuration and never extracted.
+
+**Product Backlog Item** (`product_backlog_item`, label `PBI`)
+
+| Field | ADO field | Required | Kind / shaper | Rules |
+|---|---|---|---|---|
+| `title` | `System.Title` | yes | string / text | `length_between(10, 255)`, `bracket_subtype_after_prepend` |
+| `description` | `System.Description` | yes | html / html | `min_chars(50)`, `plain_terms_opener` (warn), `llm_description_quality` |
+| `acceptance_criteria` | `Microsoft.VSTS.Common.AcceptanceCriteria` | yes | string_list / html_ul_li | `non_empty_list`, `min_words_each(5)` |
+| `area_path` | `System.AreaPath` | yes (config) | string / text | `non_empty_string` |
+| `iteration_path` | `System.IterationPath` | yes (config) | string / text | `non_empty_string` |
+| `tags` | `System.Tags` | no | string_list / semicolon_join | `tag_charset(40)` (warn) |
+
+**Bug** (`bug`, label `Bug`) — repro steps replace acceptance criteria as the
+definition of done, so the criteria become optional and the steps required.
+
+| Field | ADO field | Required | Kind / shaper | Rules |
+|---|---|---|---|---|
+| `title` | `System.Title` | yes | string / text | as PBI |
+| `description` | `System.Description` | yes | html / html | as PBI |
+| `repro_steps` | `Microsoft.VSTS.TCM.ReproSteps` | yes | string_list / html_ul_li | `non_empty_list`, `min_words_each(5)` |
+| `system_info` | `Microsoft.VSTS.TCM.SystemInfo` | no | html / html | none; omitted when empty |
+| `acceptance_criteria` | `Microsoft.VSTS.Common.AcceptanceCriteria` | no | string_list / html_ul_li | `min_words_each(5)`; omitted when empty |
+| `area_path`, `iteration_path`, `tags` | as PBI | | | |
+
+Constants: `Microsoft.VSTS.Common.ValueArea = "Business"` and
+`Microsoft.VSTS.Common.Severity = "3 - Medium"` — both `alwaysRequired` on this
+project.
+
+**Feature** (`feature`, label `Feature`) — judged on what / why / for-whom rather
+than expected-vs-actual, via a type-local `description_quality` prompt.
+
+| Field | ADO field | Required | Kind / shaper | Rules |
+|---|---|---|---|---|
+| `title` | `System.Title` | yes | string / text | as PBI |
+| `description` | `System.Description` | yes | html / html | `min_chars(50)`, `plain_terms_opener` (warn), `llm_description_quality` |
+| `acceptance_criteria` | `Microsoft.VSTS.Common.AcceptanceCriteria` | no | string_list / html_ul_li | `min_words_each(5)`; omitted when empty |
+| `area_path`, `iteration_path`, `tags` | as PBI | | | |
+
+Constant: `Microsoft.VSTS.Common.Priority = 2` — `alwaysRequired` on this project.
+
+**Not extracted for any type:** `effort`, `Business Value`, `Time Criticality`,
+and `Severity` / `Priority` as *judgements*. These are refinement-time decisions
+the team makes together, not facts recoverable from an issue report. Fixed
+values are available via `constants`. `state` and `reason` are left at ADO's
+defaults (§2.2).
+
+**The field set is a property of the project, not of Azure DevOps.** This
+project runs a customised Scrum process, so its Bug has both `System.Description`
+*and* `ReproSteps`, which stock documentation would not tell you.
+`workitem-report --check --type <slug>` reads the live field set, asserts every
+`ado_field` in the spec exists, and reports `alwaysRequired` fields the spec does
+not set. Re-run it rather than trusting the tables above after a process edit.
+
+### 6.4 Adding a work item type
+
+The whole recipe. No Python is edited.
+
+1. Find out what the project actually offers:
+   `_apis/wit/workitemtypes/<name>/fields` is the source, and the `--check`
+   output for an existing type shows the shape.
+2. Create `witypes/<slug>/spec.toml`: set `ado_name`, `label`,
+   `dup_search_types`, and `include` the shared fields you want from
+   `common/fields.toml` in patch order. Declare type-specific fields as
+   `[[fields]]` entries — listing the name in `include` too keeps it in the
+   position you chose.
+3. Override a shared field by re-declaring it inline with the same name. This is
+   how Bug makes `acceptance_criteria` optional without touching `common/`.
+4. Add `[constants]` for any `alwaysRequired` field the type does not extract.
+5. Create `witypes/<slug>/prompts/type.md` (the framing preamble) and
+   `field_<name>.md` for every extracted field with no suitable shared partial.
+   Anything you do not provide falls back to `witypes/common/prompts/`.
+   `description_quality.md` may also be overridden when "complete" means
+   something different for this type.
+6. Add a fixture under `tests/fixtures/<slug>/` and, if the type has behaviour
+   worth pinning, a `tests/unit/test_<slug>_type.py`.
+7. `workitem-report --check --type <slug>` against the real project, then
+   `--type <slug> --dry-run` over the fixture.
+
+The generic conformance and prompt-composition suites are parametrised over
+`available_types()`, so a new spec is covered the moment it exists: every
+`rules[].rule` must be in the primitive registry, every `shaper` in the shaper
+registry, every extracted field must have a prompt partial, and the composed
+prompt must resolve every placeholder and mention only that type's fields.
 
 ---
 
@@ -284,16 +484,28 @@ Two sequential checks run between field extraction and submission: the **output 
 
 A pre-validation pass that scans the LLM's extracted output for known failure modes and rejects them before they reach the validator. The linter exists because LLM extractors occasionally produce text that *looks* well-formed to a field-rule validator but is obvious garbage to a human reviewer — and the field validator wastes its (more expensive, sometimes LLM-backed) work asking semantic questions about content that should have been thrown out on sight.
 
-Rules are a deterministic deny-list. A linter failure means the draft is rejected and the agent re-extracts with the findings injected as feedback:
+Rules are a deterministic deny-list, and they are deliberately **not**
+per-type configurable: placeholder text, model apologies, prompt leakage and
+control characters are wrong in every work item type, and a knob for them would
+only be a way to switch off a check that should never be off.
+
+What *is* spec-driven is the **field set** they run over. The linter flattens
+every field with `lintable = true` into `(field name, text)` pairs — one pair per
+element for a list field — and runs the deny-list over that. `empty_required_field`
+is driven by each field's `required` flag, and `duplicated_item` runs only on
+fields that declare `lint = ["no_duplicate_items"]`. So a Bug's repro steps are
+linted exactly like a PBI's acceptance criteria, with no rule naming either.
+
+A linter failure means the draft is rejected and the agent re-extracts with the findings injected as feedback:
 
 | Rule | Example trigger | Field(s) checked |
 |---|---|---|
 | No literal placeholder strings | Title contains `[Prepend]` instead of the configured prepend value | title |
 | No model apologies / refusals | "I cannot complete this request" / "As an AI…" / "I don't have enough information…" | description, acceptance_criteria, title |
 | No bare `TODO` / `FIXME` / `XXX` placeholders | An acceptance criterion is literally `- TODO` | acceptance_criteria, description |
-| No empty or whitespace-only required fields after extraction | Description is `\n  \n` | title, description, acceptance_criteria |
+| No empty or whitespace-only required fields after extraction | Description is `\n  \n` | every field the spec marks `required` |
 | No prompt-leakage markers | Output contains `</prompt>`, `JSON schema:`, `Here is the JSON:`, code fences around the entire output | all |
-| No duplicated criteria | Two byte-identical bullets in `acceptance_criteria` | acceptance_criteria |
+| No duplicated items in a list field | Two byte-identical bullets in `acceptance_criteria`, or two identical repro steps | any list field declaring `no_duplicate_items` |
 | No control characters or replacement glyphs | Output contains `\ufffd`, raw `\x00`, etc. | all |
 
 The linter's output shape mirrors the validator's:
@@ -379,7 +591,7 @@ When validation fails on an LLM-judged check (e.g. description quality, §7.3), 
 
 All three tools are stateless. The client carries draft state across turns.
 
-**`pbi_draft`** — input parsing, extraction, and validation pass.
+**`workitem_draft`** — input parsing, extraction, and validation pass.
 
 ```
 Input:
@@ -391,16 +603,16 @@ Input:
 Output: DraftResponse (see §8.2)
 ```
 
-**`pbi_submit`** — duplicate check, then create or append.
+**`workitem_submit`** — duplicate check, then create or append.
 
 ```
 Input:
-  draft: Draft                # the validated draft from a previous pbi_draft call
+  draft: Draft                # the validated draft from a previous workitem_draft call
 
 Output: SubmitResponse (see §8.3)
 ```
 
-**`pbi_search`** — standalone duplicate search, no side effects.
+**`workitem_search`** — standalone duplicate search, no side effects.
 
 ```
 Input:
@@ -442,9 +654,9 @@ Output: SearchResponse (see §8.4)
 }
 ```
 
-When `status == "needs_info"`, the client reads `missing[].prompt`, asks the user, then calls `pbi_draft` again with the user's answers folded into `input`. The draft accumulates across turns.
+When `status == "needs_info"`, the client reads `missing[].prompt`, asks the user, then calls `workitem_draft` again with the user's answers folded into `input`. The draft accumulates across turns.
 
-When `status == "ready"`, the client renders a preview to the user and asks for confirmation before calling `pbi_submit`.
+When `status == "ready"`, the client renders a preview to the user and asks for confirmation before calling `workitem_submit`.
 
 ### 8.3 SubmitResponse
 
@@ -496,11 +708,11 @@ One of three shapes depending on duplicate-detection outcome:
 
 ### 8.5 Preview step
 
-Between `pbi_draft` returning `ready` and `pbi_submit` being called, the user always sees a rendered preview of the PBI as it will appear in ADO. This is a hard rule, not a flag. Implementations must not allow a path that bypasses preview.
+Between `workitem_draft` returning `ready` and `workitem_submit` being called, the user always sees a rendered preview of the PBI as it will appear in ADO. This is a hard rule, not a flag. Implementations must not allow a path that bypasses preview.
 
 ### 8.6 Cancel
 
-At any prompt the user can cancel (chat: say "cancel"; CLI: SIGINT). The draft is discarded. Nothing is sent to ADO until `pbi_submit` is explicitly called.
+At any prompt the user can cancel (chat: say "cancel"; CLI: SIGINT). The draft is discarded. Nothing is sent to ADO until `workitem_submit` is explicitly called.
 
 ---
 
@@ -580,7 +792,36 @@ Output:
 
 If `adds_new_info == true`, the agent appends `new_info_summary` to the existing PBI's Discussion section (`System.History` field) and returns `duplicate_appended`. Otherwise it returns `duplicate_no_new_info`.
 
-### 9.4 Caching (documented, not implemented in v1)
+### 9.4 Cross-type matches
+
+The search may span work item types (§10.4). Acting on a match may not.
+
+- **Strong match of the same type** — the existing behaviour: novelty judge, then
+  append to Discussion or report no-new-info.
+- **Strong match of a different type** — the item is **created anyway**, and the
+  match is reported as a `cross_type_matches` entry on the response. When
+  `[duplicate_detection].link_cross_type_matches = true`, a `related` link is
+  added to it as well.
+- **Weak match of any type** — reported alongside the created item, carrying the
+  type it belongs to.
+
+This asymmetry is the safety property that makes searching widely safe at all.
+Appending a Bug report into a Product Backlog Item's Discussion buries it under
+the wrong type, where nobody triaging bugs will find it; and dropping it as
+"no new information" loses the report outright. Reporting the resemblance costs
+the user one line to read and loses nothing.
+
+When both kinds are present, a same-type match wins even if a cross-type one
+scored higher — otherwise a near-identical Bug would be filed twice because a
+PBI happened to rank above it. A match ADO reports no type for is treated as
+same-type, preserving the single-type behaviour for anything the search cannot
+classify.
+
+Linking is best-effort: a failure to add the `related` link is logged and
+swallowed, because the item already exists and losing an advisory link is not
+worth turning a successful create into an error.
+
+### 9.5 Caching (documented, not implemented in v1)
 
 Without caching, every duplicate-detection run re-embeds all candidates returned from the lexical pre-filter. This is slower than necessary but eliminates a moving part.
 
@@ -617,7 +858,7 @@ Let `{base} = {org_url}/{project}` from configuration.
 | Validate area path | `GET {base}/_apis/wit/classificationnodes/Areas/...?api-version=7.1` |
 | Validate iteration path | `GET {base}/_apis/wit/classificationnodes/Iterations/...?api-version=7.1` |
 | Upload attachment | `POST {base}/_apis/wit/attachments?fileName=...&api-version=7.1` (binary body); returns attachment URL |
-| Create PBI | `POST {base}/_apis/wit/workitems/$Product%20Backlog%20Item?api-version=7.1` (Content-Type: `application/json-patch+json`) |
+| Create work item | `POST {base}/_apis/wit/workitems/${ado_name}?api-version=7.1` (Content-Type: `application/json-patch+json`). `{ado_name}` is the spec's `ado_name`, URL-escaped: `$Product%20Backlog%20Item`, `$Bug`, `$Feature`. The `$` is a literal route marker and is not escaped |
 | Append to Discussion | `PATCH {base}/_apis/wit/workitems/{id}?api-version=7.1` setting `System.History` |
 
 ### 10.4 WIQL query template (lexical pre-filter)
@@ -626,19 +867,55 @@ Let `{base} = {org_url}/{project}` from configuration.
 SELECT [System.Id], [System.Title]
 FROM WorkItems
 WHERE [System.TeamProject] = @project
-  AND [System.WorkItemType] = 'Product Backlog Item'
+  AND [System.WorkItemType] IN ('Product Backlog Item', 'Bug', 'Feature')
   AND [System.AreaPath] UNDER '<area_path or project>'
   AND (
     [System.Title] CONTAINS '<keyword1>'
     OR [System.Title] CONTAINS '<keyword2>'
-    OR [System.Description] CONTAINS '<keyword1>'
   )
 ORDER BY [System.ChangedDate] DESC
 ```
 
-Keywords are extracted from the new draft's title and description (top 5–10 distinctive terms after stopword removal). Result is truncated to `[duplicate_detection].max_candidates`.
+The type clause is built from `[duplicate_detection].type_scope`:
+
+| `type_scope` | Clause |
+|---|---|
+| `all_configured` (default) | `IN (...)` over every enabled type's `dup_search_types`, the searching type's own names first |
+| `same_type` | `IN (...)` over this type's `dup_search_types` only |
+| `any` | The clause is omitted entirely |
+
+An empty type list **omits the clause** rather than emitting `IN ()`, which is a
+WIQL syntax error. Single quotes inside any value are escaped by doubling.
+
+`System.Description` is an HTML field and does not support `CONTAINS` in WIQL, so
+only titles are matched lexically; description similarity is handled by the
+semantic stage. Keywords are the top 5-10 distinctive terms from the new draft's
+title and description after stopword removal. Results are truncated to
+`[duplicate_detection].max_candidates` via the `$top` REST parameter.
 
 ### 10.5 Create body (JSON patch)
+
+The document is built from the spec, in this order:
+
+1. one `/fields/<ado_field>` op per **persisted field**, in the spec's field
+   order, with the value passed through the field's **shaper**. A field with
+   `omit_if_empty` and an empty value contributes no op at all;
+2. one op per entry in the spec's `constants`;
+3. one `/relations/-` op per entry in the draft's `relations`, with `rel` set to
+   the resolved link reference name (alias table in §4.2);
+4. one `/relations/-` op per uploaded attachment, with `rel: "AttachedFile"`.
+
+Shapers are a closed registry, keyed by name from the spec:
+
+| Shaper | Draft value | ADO value |
+|---|---|---|
+| `text` | string | unchanged |
+| `html` | string | unchanged; ADO stores the markup as given |
+| `html_ul_li` | list of strings | `<ul><li>...</li></ul>` |
+| `semicolon_join` | list of strings | `a; b; c`, the form `System.Tags` expects |
+| `integer` | string or int | int |
+
+**Product Backlog Item:**
 
 ```json
 [
@@ -655,7 +932,34 @@ Keywords are extracted from the new draft's title and description (top 5–10 di
 ]
 ```
 
-One `/relations/-` op is emitted per entry in the draft's `relations` list, with `rel` set to the resolved link reference name (alias table in §4.2). The example above shows a single `parent` relation.
+**Bug** — repro steps and system info appear, criteria are absent when the model
+returned none, and the two constants are always written:
+
+```json
+[
+  {"op": "add", "path": "/fields/System.Title", "value": "[Elekta-Mosaiq][Startup] ..."},
+  {"op": "add", "path": "/fields/System.Description", "value": "<h3>In plain terms</h3>..."},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.TCM.ReproSteps", "value": "<ul><li>Launch the application...</li></ul>"},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.TCM.SystemInfo", "value": "<p>Build 2026.1.3, Windows 11</p>"},
+  {"op": "add", "path": "/fields/System.AreaPath", "value": "..."},
+  {"op": "add", "path": "/fields/System.IterationPath", "value": "..."},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.Common.ValueArea", "value": "Business"},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.Common.Severity", "value": "3 - Medium"}
+]
+```
+
+**Feature** — Priority is a constant, and is written as a number, not a string:
+
+```json
+[
+  {"op": "add", "path": "/fields/System.Title", "value": "[Elekta-Mosaiq][Scheduling] ..."},
+  {"op": "add", "path": "/fields/System.Description", "value": "<h3>In plain terms</h3>..."},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria", "value": "<ul><li>...</li></ul>"},
+  {"op": "add", "path": "/fields/System.AreaPath", "value": "..."},
+  {"op": "add", "path": "/fields/System.IterationPath", "value": "..."},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.Common.Priority", "value": 2}
+]
+```
 
 ### 10.6 Append-to-Discussion body
 
@@ -686,7 +990,7 @@ One `/relations/-` op is emitted per entry in the draft's `relations` list, with
 
 ## 11. Output Report
 
-After `pbi_submit` completes, the response shapes defined in §8.3 are returned. Surface behavior per mode:
+After `workitem_submit` completes, the response shapes defined in §8.3 are returned. Surface behavior per mode:
 
 - **MCP / chat mode**: Claude renders the response as natural language with the URL as a clickable link.
 - **CLI default**: Terminal prints a colored summary block:
@@ -705,15 +1009,20 @@ After `pbi_submit` completes, the response shapes defined in §8.3 are returned.
 In batch mode, the agent processes items sequentially and accumulates per-item results. Partial failures do not abort the batch. The final report is a table whose leftmost column is the **source subdirectory**, so every row is traceable back to its input:
 
 ```
-Source                        Outcome      PBI ID      Title
-----------------------------  -----------  ----------  --------------------------------------------------
-issue-1                       created      #791987     [Elekta-Mosaiq] [Bug] …
-issue-2                       appended     #787869     [Elekta-Mosaiq] [Bug] …
-issue-3                       no-op        #787869     [Elekta-Mosaiq] [Bug] …
-issue-5                       failed       —           description missing
-----------------------------  -----------  ----------  --------------------------------------------------
+Source                        Outcome      ID          Type      Title
+----------------------------  -----------  ----------  --------  ------------------------------------------
+issue-1                       created      #791987     Bug       [Elekta-Mosaiq] [Startup] …
+issue-2                       appended     #787869     Bug       [Elekta-Mosaiq] [Startup] …
+issue-3                       no-op        #787869     Bug       [Elekta-Mosaiq] [Startup] …
+issue-5                       failed       —           —         description missing
+----------------------------  -----------  ----------  --------  ------------------------------------------
 4 processed — 1 created, 1 appended, 1 no-op, 1 failed
 ```
+
+The Type column carries the spec's `label`. A batch run is single-type today
+(`--batch --type bug` applies to every subfolder), but the column keeps the
+report readable when several runs are read side by side, and the Markdown report
+file carries the same columns.
 
 In `--json` batch mode, the output is an array of per-item SubmitResponse objects (or error objects).
 
@@ -784,6 +1093,20 @@ Key decisions made during design, with rationale:
 | Strict mode always on, no toggle | The whole point of strict validation is to keep low-quality PBIs out of the backlog; a "submit anyway" flag would defeat that on the first impatient afternoon. If the constraint is wrong, fix the rules, don't add an escape hatch |
 | Retry budget of 2 attempts (1 initial + 1 retry), shared by linter and validator | Bails fast on persistent extractor confusion; one retry with structured feedback is enough to recover from the LLM's transient mistakes without spending an unbounded amount on a request the user can answer in a sentence |
 | Opus 4.7 for extraction, Sonnet 4.6 for judgment calls | Field extraction from messy multi-file input is the hardest LLM task in this agent and benefits most from the strongest model; description-quality and novelty-judge calls are small structured judgments where Sonnet is more than enough |
+
+| Work item type is an explicit flag, never inferred | Type selection is the most consequential decision in a run — it picks the ADO endpoint. Inferring it would make it the least visible one, and a wrong guess writes the item to the wrong type with no signal |
+| Per-type behaviour is data (`witypes/<slug>/`), not code | Adding a type is then a data change with a fixed recipe (§6.4) rather than a spreading edit. Enforced by three invariant tests, so the split cannot decay quietly |
+| The rule vocabulary is a closed discriminated union | An unrecognised rule name fails when the spec loads rather than halfway through a run. The cost is that genuinely new behaviour needs a new primitive — which is the intended seam, and still not pipeline code |
+| Emptiness is a rule, not derived from `required` | Each field then has exactly one message for being empty, worded for its own type. `required` drives only the tool schema and the linter |
+| First error in a field stops that field's remaining rules | A three-character title has nothing useful to say about its subtype tag; piling derived complaints into the retry feedback makes the model fix the wrong thing |
+| Universals stay typed on `Draft`; per-type fields live in `extras` | Title, description, paths, tags, relations and attachments are universal to every ADO type. Stringly-keying them would lose pydantic validation on the 90% of the payload that does not vary |
+| `Draft.work_item_type` is required with no default | MCP is stateless, so a submit call must resolve the spec from the draft alone. A default would quietly post a Bug draft to the Product Backlog Item endpoint; a validation error is the better failure |
+| One prompt shell composed from per-field partials | The alternative — one monolithic prompt per type — was already a byte-for-byte duplication problem with two prompts, and would be six near-copies with three types. Composition also makes prompt order data-driven |
+| Composition fails loudly on an unresolved placeholder | A typo'd `{iteraton_path}` otherwise ships to the model verbatim, and the only symptom is a subtly worse extraction. `{findings}` and `{input}` are substituted after the check, because evidence can legitimately contain braces |
+| Duplicate search spans types; append never does | Appending across types buries a report under the wrong type and dropping it loses it. Reporting the resemblance costs one line and loses nothing (§9.4) |
+| Per-type ADO workflow is not modelled | State and reason transitions are ADO's business, and modelling them would duplicate rules the server already enforces, with no way to stay in step |
+| `--check` verifies the spec against the live type | The process template is customised, so a spec that is right today can be wrong after a process edit. This turns a class of runtime HTTP 400s into a startup error |
+| Deprecated `pbi_*` names kept rather than removed | The rename is not worth breaking an already-registered MCP client or someone's script over; the aliases are a few lines and carry a deprecation note |
 
 ---
 

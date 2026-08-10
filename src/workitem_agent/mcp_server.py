@@ -1,6 +1,6 @@
 """MCP server entry point (stdio and HTTP transports).
 
-Exposes pbi_draft, pbi_submit, pbi_search as MCP tools over stdio
+Exposes workitem_draft, workitem_submit, workitem_search as MCP tools over stdio
 (for Claude Desktop / Claude Code) and streamable-HTTP (for remote clients).
 All tool logic delegates unchanged to core.py — this module is a pure
 transport adapter.  See DESIGN §8.1, IMPLEMENTATION §12.
@@ -46,17 +46,17 @@ async def _lifespan(server: FastMCP) -> AsyncIterator[None]:
     from workitem_agent.embeddings import make_embedding_provider
 
     print(
-        "pbi-agent: pre-loading embedding model (first run may download ~175 MB)...",
+        "workitem-agent: pre-loading embedding model (first run may download ~175 MB)...",
         file=sys.stderr,
         flush=True,
     )
     embedding = make_embedding_provider(config.embedding)
     await anyio.to_thread.run_sync(lambda: embedding.embed(["warmup"]))
-    print("pbi-agent: embedding model ready", file=sys.stderr, flush=True)
+    print("workitem-agent: embedding model ready", file=sys.stderr, flush=True)
     yield
 
 
-mcp = FastMCP("pbi-agent", lifespan=_lifespan)
+mcp = FastMCP("workitem-agent", lifespan=_lifespan)
 
 
 def _ctx() -> tuple[AgentConfig, TelemetryRecorder]:
@@ -67,7 +67,7 @@ def _ctx() -> tuple[AgentConfig, TelemetryRecorder]:
 
 
 @mcp.tool()
-async def pbi_draft(
+async def workitem_draft(
     input: str,
     type: str | None = None,
     attachments: list[str] | None = None,
@@ -77,12 +77,13 @@ async def pbi_draft(
 
     Returns a DraftResponse (status 'needs_info' or 'ready').
     When status is 'needs_info', read missing[].prompt, collect answers
-    from the user, and call pbi_draft again with the accumulated text.
+    from the user, and call workitem_draft again with the accumulated text.
     When status is 'ready', show the draft to the user for confirmation
-    before calling pbi_submit.
+    before calling workitem_submit.
 
-    `type` selects the work item type to create — see the tool description for
-    the available values. Omit it to use the configured default.
+    `type` selects the work item type to create. Available values come from the
+    shipped type specs — currently "product_backlog_item", "bug" and "feature".
+    Omit it to use the configured default.
 
     `overrides` replaces configured defaults for this call only. Currently the
     `relations` key is honored — it takes a list of {id, relation} entries, e.g.
@@ -109,11 +110,11 @@ async def pbi_draft(
 
 
 @mcp.tool()
-async def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
+async def workitem_submit(draft: dict[str, object]) -> dict[str, object]:
     """Submit a validated draft to Azure DevOps.
 
     Accepts either a bare Draft dict or the full DraftResponse dict returned
-    by pbi_draft (status 'ready').  Returns SubmitResponse with status
+    by workitem_draft (status 'ready').  Returns SubmitResponse with status
     'created', 'duplicate_appended', or 'duplicate_no_new_info'.
     """
     config, recorder = _ctx()
@@ -136,17 +137,49 @@ async def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
 
 
 @mcp.tool()
-async def pbi_search(query: str, scope: str | None = None) -> dict[str, object]:
-    """Search for existing PBIs similar to the given query text.
+async def workitem_search(query: str, scope: str | None = None) -> dict[str, object]:
+    """Search for existing work items similar to the given query text.
 
-    No side effects — read-only.  Returns SearchResponse with a ranked
-    list of candidates and their similarity scores.
+    Spans every configured work item type, so a Bug that resembles an existing
+    Product Backlog Item still shows up. No side effects — read-only. Returns
+    SearchResponse with a ranked list of candidates, each carrying the ADO type
+    it belongs to.
     """
     config, recorder = _ctx()
     result = await anyio.to_thread.run_sync(
         lambda: core_search(query, config=config, recorder=recorder, scope=scope)
     )
     return result.model_dump()
+
+
+# ── Deprecated aliases ────────────────────────────────────────────────────────
+# The tools were pbi_* before the agent grew beyond Product Backlog Items. These
+# wrappers keep an already-registered client working; they take the same
+# arguments and return the same payload. Remove once no caller uses them.
+
+
+@mcp.tool()
+async def pbi_draft(
+    input: str,
+    type: str | None = None,
+    attachments: list[str] | None = None,
+    overrides: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Deprecated alias for workitem_draft. Prefer workitem_draft."""
+    result = await workitem_draft(input, type=type, attachments=attachments, overrides=overrides)
+    return cast(dict[str, object], result)
+
+
+@mcp.tool()
+async def pbi_submit(draft: dict[str, object]) -> dict[str, object]:
+    """Deprecated alias for workitem_submit. Prefer workitem_submit."""
+    return cast(dict[str, object], await workitem_submit(draft))
+
+
+@mcp.tool()
+async def pbi_search(query: str, scope: str | None = None) -> dict[str, object]:
+    """Deprecated alias for workitem_search. Prefer workitem_search."""
+    return cast(dict[str, object], await workitem_search(query, scope=scope))
 
 
 class _BearerTokenMiddleware(BaseHTTPMiddleware):
@@ -183,7 +216,7 @@ def main() -> None:
     """Launch the MCP server (--transport stdio or --transport http)."""
     parser = argparse.ArgumentParser(
         prog="workitem-agent-mcp",
-        description="PBI Agent MCP server",
+        description="Work Item Agent MCP server",
     )
     parser.add_argument(
         "--transport",
@@ -208,7 +241,7 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
     if args.transport == "stdio":
-        print("pbi-agent MCP server ready (stdio)", file=sys.stderr, flush=True)
+        print("workitem-agent MCP server ready (stdio)", file=sys.stderr, flush=True)
         mcp.run(transport="stdio")
     else:
         token = os.environ.get(args.auth_token_env_var)

@@ -1,6 +1,6 @@
 """Work-item relation types: friendly aliases → ADO link reference names.
 
-A new PBI can be linked to other work items by any relation kind. Users specify
+A new work item can be linked to others by any relation kind. Users specify
 a short alias (e.g. ``parent``, ``related``) which is resolved to the ADO link
 type reference name used in the ``/relations/-`` patch op. Unknown values pass
 through unchanged, so raw ``System.LinkTypes.*`` reference names also work.
@@ -11,7 +11,7 @@ from __future__ import annotations
 from workitem_agent.models import Relation
 
 # Friendly alias → ADO link type reference name.
-# "-Forward"/"-Reverse" encode link direction from the perspective of the new PBI.
+# "-Forward"/"-Reverse" encode link direction from the perspective of the new item.
 RELATION_TYPE_ALIASES: dict[str, str] = {
     "parent": "System.LinkTypes.Hierarchy-Reverse",
     "child": "System.LinkTypes.Hierarchy-Forward",

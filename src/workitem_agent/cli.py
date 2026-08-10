@@ -70,9 +70,9 @@ def _setup_logging(debug: bool = False) -> None:
         # Route workitem_agent.* to a NullHandler and cut off propagation so that
         # any subsequent setLevel(INFO) calls by third-party libraries cannot
         # resurrect suppressed records.
-        _pbi = logging.getLogger("workitem_agent")
-        _pbi.addHandler(logging.NullHandler())
-        _pbi.propagate = False
+        _agent_log = logging.getLogger("workitem_agent")
+        _agent_log.addHandler(logging.NullHandler())
+        _agent_log.propagate = False
         for noisy in (
             "httpx",
             "sentence_transformers",
@@ -99,7 +99,7 @@ def _relations_arg(value: str) -> list[Relation]:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="workitem-report",
-        description="AI-powered Azure DevOps PBI reporter.",
+        description="AI-powered Azure DevOps work item reporter.",
     )
     parser.add_argument(
         "--version",
@@ -137,7 +137,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--batch",
         action="store_true",
-        help="Treat INPUT as a folder of folders; create one PBI per subfolder.",
+        help="Treat INPUT as a folder of folders; create one work item per subfolder.",
     )
     parser.add_argument(
         "--no-report",
@@ -149,7 +149,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--search",
         action="store_true",
         help=(
-            "Search for existing related PBIs without creating one. "
+            "Search for existing related work items, across every configured type, "
+            "without creating one. "
             "INPUT may be a file, directory, or inline text query."
         ),
     )
@@ -174,7 +175,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Override the configured work-item links for this run. Comma-separated "
             "<relation>:<id> pairs, e.g. --relations 'parent:760879,affects:772322' "
             "(a bare <id> defaults to 'related'). Replaces [defaults].relations "
-            "entirely; pass an empty string to create the PBI with no links."
+            "entirely; pass an empty string to create the work item with no links."
         ),
     )
     parser.add_argument(
@@ -188,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="INPUT",
-        help="Path to a markdown file or directory to report as a PBI.",
+        help="Path to a markdown file or directory to report as a work item.",
     )
     return parser
 
@@ -321,13 +322,20 @@ def _print_batch_report(results: list[dict[str, Any]]) -> None:
     col_source = 28
     col_outcome = 11
     col_id = 10
+    col_type = 8
     col_title = 50
 
     def _trunc(text: str, width: int) -> str:
         return text if len(text) <= width else text[: width - 1] + "…"
 
-    header = f"{'Source':<{col_source}}  {'Outcome':<{col_outcome}}  {'PBI ID':<{col_id}}  Title"
-    sep = f"{'-' * col_source}  {'-' * col_outcome}  {'-' * col_id}  {'-' * col_title}"
+    header = (
+        f"{'Source':<{col_source}}  {'Outcome':<{col_outcome}}  "
+        f"{'ID':<{col_id}}  {'Type':<{col_type}}  Title"
+    )
+    sep = (
+        f"{'-' * col_source}  {'-' * col_outcome}  {'-' * col_id}  "
+        f"{'-' * col_type}  {'-' * col_title}"
+    )
     print()
     print(header)
     print(sep)
@@ -340,7 +348,7 @@ def _print_batch_report(results: list[dict[str, Any]]) -> None:
         title = _trunc(title, col_title)
         print(
             f"{source:<{col_source}}  {f['outcome']:<{col_outcome}}  "
-            f"{f['id_display']:<{col_id}}  {title}"
+            f"{f['id_display']:<{col_id}}  {_trunc(f['type_label'], col_type):<{col_type}}  {title}"
         )
 
     print(sep)
@@ -378,15 +386,15 @@ def _write_report_file(
     now = datetime.now()
     out_path = out_dir / f"{_slug(source_label)}-{now.strftime('%Y%m%dT%H%M%S')}.md"
 
-    lines: list[str] = ["# PBI report", ""]
+    lines: list[str] = ["# Work item report", ""]
     lines.append(f"- Source: `{source_label}`")
     lines.append(f"- Generated: {now.strftime('%Y-%m-%d %H:%M:%S')}")
     if dry_run:
         lines.append("- Mode: dry run — nothing submitted")
     lines += [
         "",
-        "| Source | Outcome | PBI ID | Title | Details |",
-        "| --- | --- | --- | --- | --- |",
+        "| Source | Outcome | ID | Type | Title | Details |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for item in results:
         f = _row_fields(item)
@@ -396,7 +404,7 @@ def _write_report_file(
             id_md = f["id_display"]
         lines.append(
             f"| {_md_cell(f['source'])} | {f['outcome']} | {id_md} "
-            f"| {_md_cell(f['title'])} | {_md_cell(f['details'])} |"
+            f"| {_md_cell(f['type_label'])} | {_md_cell(f['title'])} | {_md_cell(f['details'])} |"
         )
     lines += ["", _summary_line(results), ""]
 
@@ -746,7 +754,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
-        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        print(f"workitem-report: configuration error\n  {exc}", file=sys.stderr)
         return 1
 
     invocation_id = str(uuid.uuid4())
@@ -787,8 +795,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 )
             )
         else:
-            print(f"pbi-report: {item['error']}", file=sys.stderr)
-            print("pbi-report: PBI was NOT created.", file=sys.stderr)
+            print(f"workitem-report: {item['error']}", file=sys.stderr)
+            print("workitem-report: nothing was created.", file=sys.stderr)
         return 1
 
     if item["outcome"] == "dry-run":
@@ -796,7 +804,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
             print(_json.dumps(item["draft"], indent=2))
         else:
             # Preview was already shown by _process_one (show_preview=True in non-json mode)
-            print("Dry run complete. PBI was NOT submitted.", file=sys.stderr)
+            print("Dry run complete. Nothing was submitted.", file=sys.stderr)
         return 0
 
     # Success: created | appended | no-op
@@ -809,21 +817,21 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
 
 def _cmd_batch(args: argparse.Namespace) -> int:
-    """Batch mode: process each subdirectory of INPUT as one PBI. Return exit code."""
+    """Batch mode: process each subdirectory of INPUT as one work item. Return exit code."""
     batch_dir = args.input
     if not batch_dir.is_dir():
-        print(f"pbi-report: --batch requires a directory, got: {batch_dir}", file=sys.stderr)
+        print(f"workitem-report: --batch requires a directory, got: {batch_dir}", file=sys.stderr)
         return 1
 
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
-        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        print(f"workitem-report: configuration error\n  {exc}", file=sys.stderr)
         return 1
 
     subdirs = sorted(p for p in batch_dir.iterdir() if p.is_dir())
     if not subdirs:
-        print(f"pbi-report: no subdirectories found in {batch_dir}", file=sys.stderr)
+        print(f"workitem-report: no subdirectories found in {batch_dir}", file=sys.stderr)
         return 1
 
     overrides = _overrides_from_args(args)
@@ -864,21 +872,23 @@ def _cmd_batch(args: argparse.Namespace) -> int:
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
-    """Search for existing related PBIs without creating one. Return exit code."""
+    """Search for existing related work items without creating one. Return exit code."""
     if (
         getattr(args, "dry_run", False)
         or getattr(args, "batch", False)
         or getattr(args, "non_interactive", False)
     ):
         print(
-            "pbi-report: --search cannot be combined with --dry-run, --batch, or --non-interactive",
+            "workitem-report: --search cannot be combined with "
+            "--dry-run, --batch, or --non-interactive",
             file=sys.stderr,
         )
         return 1
 
     if args.input is None:
         print(
-            "pbi-report: --search requires an INPUT (file path, directory, or quoted text query)",
+            "workitem-report: --search requires an INPUT "
+            "(file path, directory, or quoted text query)",
             file=sys.stderr,
         )
         return 1
@@ -886,7 +896,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
-        print(f"pbi-report: configuration error\n  {exc}", file=sys.stderr)
+        print(f"workitem-report: configuration error\n  {exc}", file=sys.stderr)
         return 1
 
     invocation_id = str(uuid.uuid4())
@@ -899,10 +909,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
         try:
             parsed = parse_input(input_path)
         except FileNotFoundError as exc:
-            print(f"pbi-report: {exc}", file=sys.stderr)
+            print(f"workitem-report: {exc}", file=sys.stderr)
             return 1
         if not parsed.text_content:
-            print("pbi-report: no text content found in input", file=sys.stderr)
+            print("workitem-report: no text content found in input", file=sys.stderr)
             return 1
         query = "\n\n".join(parsed.text_content)
     else:
@@ -916,7 +926,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
         if args.json_output:
             print(_json.dumps({"status": "failed", "error": str(exc)}, indent=2))
         else:
-            print(f"pbi-report: search failed — {exc}", file=sys.stderr)
+            print(f"workitem-report: search failed — {exc}", file=sys.stderr)
         return 1
 
     if args.json_output:
@@ -955,8 +965,25 @@ def _cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _warn_if_invoked_by_the_old_name() -> None:
+    """One stderr line when run as `pbi-report`, the pre-rename entry point.
+
+    The alias still works and is not going away on a schedule; this exists so
+    someone with it in a script finds out the new name without reading a
+    changelog.
+    """
+    invoked = Path(sys.argv[0]).stem.lower()
+    if invoked in {"pbi-report", "pbi_report"}:
+        print(
+            "pbi-report is now workitem-report; the old name still works. "
+            "It creates Bugs and Features too — see --type.",
+            file=sys.stderr,
+        )
+
+
 def main() -> None:
     load_dotenv(find_dotenv(usecwd=True))  # dev convenience; no-op if no .env found
+    _warn_if_invoked_by_the_old_name()
     parser = _build_parser()
     args = parser.parse_args()
     _setup_logging(debug=args.debug)

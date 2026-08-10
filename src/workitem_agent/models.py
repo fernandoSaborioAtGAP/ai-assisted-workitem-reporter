@@ -55,7 +55,7 @@ class ValidationResult(BaseModel):
 
 
 class Relation(BaseModel):
-    """A link from the new PBI to another work item.
+    """A link from the new work item to another one.
 
     `relation` is a friendly alias (e.g. "parent", "related") or a raw ADO link
     type reference name; resolved via workitem_agent.relations.resolve_relation_type.
@@ -308,7 +308,7 @@ class LlmConfig(BaseModel):
     description_quality_model: str = "claude-sonnet-4-6"
     novelty_judge_model: str = "claude-sonnet-4-6"
     api_key_env_var: str = "ANTHROPIC_API_KEY"
-    # Output-token cap for the extractor. A full PBI (HTML description + embedded
+    # Output-token cap for the extractor. A full work item (HTML description + embedded
     # evidence excerpts + acceptance criteria) can be large; too low a cap
     # truncates the reply and yields a partially-parsed tool input (missing
     # fields). Extraction streams the reply so a large cap won't hit HTTP

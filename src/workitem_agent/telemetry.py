@@ -3,7 +3,7 @@
 See DESIGN §11.2 and IMPLEMENTATION §8.5.
 
 Privacy invariant: record() never accepts extracted text, draft contents,
-PBI field values, or any string that could carry product information.
+work item field values, or any string that could carry product information.
 A leaked telemetry file must not be a confidentiality incident.
 """
 
@@ -56,7 +56,7 @@ class TelemetryRecorder:
     """Records structured telemetry for one invocation.
 
     One JSON object per stage per attempt is appended to the configured JSONL file.
-    Privacy invariant: never accepts extracted text, draft contents, or PBI field values.
+    Privacy invariant: never accepts extracted text, draft contents, or field values.
     """
 
     def __init__(self, invocation_id: str, path: Path | None) -> None:
@@ -95,7 +95,7 @@ class TelemetryRecorder:
 
         All nullable fields are written as explicit null, not omitted.
         Privacy: no text-content fields accepted — stage, outcome, error_class
-        are the only string values. Call sites must not embed PBI text in these.
+        are the only string values. Call sites must not embed work item text in these.
         """
         if self._path is None:
             return

@@ -456,7 +456,9 @@ def test_batch_writes_markdown_report(
     reports = list((work_dir / "results").glob("issues-*.md"))
     assert len(reports) == 1
     text = reports[0].read_text(encoding="utf-8")
-    assert "| Source | Outcome | PBI ID | Title | Details |" in text
+    assert "| Source | Outcome | ID | Type | Title | Details |" in text
+    # The Type column is what makes a mixed-type batch report readable.
+    assert "| PBI |" in text
     assert "issue-a" in text and "issue-b" in text
     # PBI ID rendered as a clickable link to the ADO work item.
     assert "[#800001](https://dev.azure.com/testorg/TestProject/_workitems/edit/800001)" in text

@@ -40,9 +40,22 @@ require_subtype_tag = true                     # require a second [Tag] after th
                                                # set to false if your project doesn't use sub-type tags
 
 [duplicate_detection]
-strong_match_threshold = 0.85                  # ≥ this → consider appending to existing PBI
-weak_match_threshold   = 0.65                  # ≥ this but < strong → report alongside new PBI
+strong_match_threshold = 0.85                  # ≥ this → consider appending to the existing item
+weak_match_threshold   = 0.65                  # ≥ this but < strong → report alongside the new item
 max_candidates         = 50                    # candidates to embed for semantic comparison
+
+# Which ADO types the duplicate search covers:
+#   "all_configured" (default) — every enabled type, so a Bug that resembles an
+#                                existing PBI is noticed rather than filed blind
+#   "same_type"                — only the type being created
+#   "any"                      — no type filter at all
+# Searching widely is safe: a strong match of a *different* type never appends
+# and never blocks. The item is created, and the match is reported as a
+# cross-type match on the response.
+type_scope              = "all_configured"
+
+# Also add a `related` link from the new item to each strong cross-type match.
+link_cross_type_matches = false
 
 [embedding]
 provider        = "local"                      # "local" | "voyage" | "openai"
