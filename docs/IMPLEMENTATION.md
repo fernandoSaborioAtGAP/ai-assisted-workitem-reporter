@@ -20,10 +20,25 @@ This document specifies *how* the Work Item Agent is built. Business logic, conv
 | Phase 2 — Config resolution + `--type` | ✅ Done | |
 | Phase 3A — Spec-drive the draft side | ✅ Done | Composed PBI prompt is byte-identical to the frozen `extract.md` |
 | Phase 3B — Spec-drive validate/lint/create/WIQL | ✅ Done | **Parity gate** — goldens captured from `48f28050` in `tests/fixtures/golden/` |
-| Phase 4 — Bug | ✅ Done | Zero lines changed in `engine/` or `ado/` — the seam proof |
-| Phase 5 — Feature | ✅ Done | First type to override a judged prompt; again zero `engine/` changes |
+| Phase 4 — Bug | ✅ Done¹ | Zero lines changed in `engine/` or `ado/` — the seam proof |
+| Phase 5 — Feature | ✅ Done¹ | First type to override a judged prompt; again zero `engine/` changes |
 | Phase 6 — Cross-type duplicate awareness | ✅ Done | Searches across types; appends only within one |
 | Phase 7 — Surfaces and docs | ✅ Done | DESIGN §6 rewritten as the type-spec reference |
+
+¹ Verified everywhere except the final live write. `--check --type bug` and
+`--check --type feature` both pass against the real project, and `--dry-run`
+produces correct drafts end to end, but no Bug or Feature has been created in
+Azure DevOps by this build — that step was deliberately left to a human, since
+it puts real items in a shared backlog. To close it, point `[defaults].area_path`
+at a throwaway area and run:
+
+```bash
+uv run workitem-report --type bug     tests/fixtures/bug
+uv run workitem-report --type feature tests/fixtures/feature
+```
+
+Then confirm in ADO that the Bug shows **Repro Steps**, **System Info**, **Value
+Area** and **Severity**, and the Feature shows **Priority**.
 
 ---
 
