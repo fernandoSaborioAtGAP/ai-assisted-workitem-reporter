@@ -1,0 +1,77 @@
+# Feature — a unit of planned capability, usually parent to several PBIs.
+#
+# Field facts here come from `workitem-report --check --type feature`, which
+# reads the live field set of THIS project. The process template is customised;
+# re-run --check rather than reconciling against Microsoft's stock Scrum docs.
+#
+# A Feature is not a defect report, so two things change relative to the other
+# types:
+#   - Priority is alwaysRequired on this project, and is set as a constant.
+#   - the description-quality judge uses a Feature-specific aspect vocabulary
+#     (what / why / for whom) instead of expected-vs-actual, which would be
+#     nonsense for work that has not been built yet. That is a prompt override,
+#     not a code change.
+#
+# Business Value and Time Criticality are deliberately not extracted. They are
+# refinement-time judgements the team makes together, the same reason DESIGN §6
+# gives for excluding effort. See docs/BACKLOG.md.
+
+ado_name = "Feature"
+label    = "Feature"
+
+# Order is the JSON-patch order and the prompt's field-rule order.
+include = [
+  "title",
+  "description",
+  "acceptance_criteria",
+  "area_path",
+  "iteration_path",
+  "tags",
+]
+
+narrative_field = "description"
+title_field     = "title"
+
+dup_search_types = ["Feature"]
+
+[defaults]
+require_subtype_tag = true
+
+[constants]
+"Microsoft.VSTS.Common.Priority" = 2
+
+# Included but optional: a Feature is often raised before its criteria are
+# agreed, and blocking on them would push the work back into a document nobody
+# reads. When they are stated, they are held to the same bar as a PBI's.
+[[fields]]
+name          = "acceptance_criteria"
+kind          = "string_list"
+label         = "Acceptance criteria"
+item_label    = "Criterion"
+ado_field     = "Microsoft.VSTS.Common.AcceptanceCriteria"
+required      = false
+shaper        = "html_ul_li"
+preview_label = "AC"
+omit_if_empty = true
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "min_words_each", n = 5, suggestion = "Each criterion must describe a testable condition in at least 5 words." },
+]
+
+# Judged on what/why/for-whom rather than expected-vs-actual.
+[[fields]]
+name      = "description"
+kind      = "html"
+label     = "Description"
+ado_field = "System.Description"
+required  = true
+shaper    = "html"
+rules = [
+  { rule = "min_chars", min = 50, suggestion = "Provide a more complete description of the capability being asked for." },
+  { rule = "plain_terms_opener", severity = "warning", message = "Description does not open with a plain-language 'In plain terms' section (not blocking; submitted as-is).", suggestion = """\
+Add an <h3>In plain terms</h3> heading plus one 2-4 sentence paragraph at the top of the \
+description, describing what is being asked for and who needs it, without code identifiers \
+or file references.\
+""" },
+  { rule = "llm_description_quality", prompt = "description_quality" },
+]
