@@ -41,6 +41,24 @@ def html_ul_li(value: object) -> str:
     return "<ul>" + "".join(f"<li>{item}</li>" for item in _items(value)) + "</ul>"
 
 
+def html_sections(value: object) -> str:
+    """``(heading, value)`` pairs rendered as headed HTML sections.
+
+    A blank heading emits no heading element, for a section whose value already
+    carries its own markup. Lists go through ``html_ul_li``, everything else
+    through ``html``. Sections are dropped upstream when empty, so anything
+    arriving here is rendered.
+    """
+    if not isinstance(value, list):
+        return html(value)
+    parts: list[str] = []
+    for heading, section in value:
+        if heading:
+            parts.append(f"<h3>{heading}</h3>")
+        parts.append(html_ul_li(section) if isinstance(section, list) else html(section))
+    return "".join(parts)
+
+
 def semicolon_join(value: object) -> str:
     """List of strings joined the way ``System.Tags`` expects."""
     return "; ".join(_items(value))
@@ -56,6 +74,7 @@ SHAPERS: dict[str, Shaper] = {
     "text": text,
     "html": html,
     "html_ul_li": html_ul_li,
+    "html_sections": html_sections,
     "semicolon_join": semicolon_join,
     "integer": integer,
 }

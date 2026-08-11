@@ -2,8 +2,8 @@
 Call site: workitem_agent.witypes.resolve_prompt() via compose_extract_prompt()
 Expected output: a field-rule block interpolated into extract_shell.md
 Placeholders replaced before sending: (none)
-version: 1.0.1
-last_modified: 2026-08-10
+version: 1.0.4
+last_modified: 2026-08-11
 -->
 
 **repro_steps**
@@ -14,3 +14,4 @@ last_modified: 2026-08-10
 - The final step should be the one at which the wrong behaviour becomes visible, so a reader knows when to start looking.
 - Minimum 1 step. Each step must be at least 5 words.
 - If the input describes the failure but never says how to get there, write the smallest honest sequence its narrative supports rather than padding with plausible-sounding setup.
+- Steps only. The background belongs in `description`, what should have happened in `expected_behavior`, and the symptoms in `actual_behavior` — all three are rendered alongside these steps, so repeating them here just duplicates them on the form.

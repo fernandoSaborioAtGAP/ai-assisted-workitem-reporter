@@ -2983,7 +2983,7 @@ wheels = [
 
 [[package]]
 name = "workitem-agent"
-version = "0.2.10"
+version = "0.2.14"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

@@ -5,13 +5,19 @@
 # not reconcile this file against Microsoft's stock Scrum documentation; re-run
 # --check instead.
 #
-# Two things distinguish a Bug from a PBI:
-#   - repro steps are required, acceptance criteria are not. A defect is done
-#     when the steps no longer reproduce it, so criteria are a bonus rather than
-#     the definition of done.
+# A Bug is a PBI whose Description section is called Repro Steps. Three things
+# follow from that, and nothing else differs:
+#   - repro steps, expected and actual are extracted as their own fields and
+#     composed into Repro Steps. Acceptance criteria are required exactly as a
+#     PBI's are: the criteria say when the fix is accepted, the steps say how to
+#     see the defect, and both are needed.
 #   - Value Area and Severity are always required by the project. They carry
 #     server-side defaults, so a create would probably succeed without them, but
 #     "probably" is not a contract — they are set explicitly below.
+#   - the Bug form has no Description control. System.Description is still
+#     written — the duplicate-detection embeddings and the quality judge read it
+#     — but a reader never sees it, so everything a reader needs is composed
+#     into Repro Steps by `bug_body` below.
 
 ado_name = "Bug"
 label    = "Bug"
@@ -21,6 +27,9 @@ include = [
   "title",
   "description",
   "repro_steps",
+  "expected_behavior",
+  "actual_behavior",
+  "bug_body",
   "system_info",
   "acceptance_criteria",
   "area_path",
@@ -40,19 +49,68 @@ require_subtype_tag = true
 "Microsoft.VSTS.Common.ValueArea" = "Business"
 "Microsoft.VSTS.Common.Severity"  = "3 - Medium"
 
+# Not persisted on its own — `bug_body` renders it into Repro Steps. Keeping it
+# a validated list rather than folding it into one HTML blob is what preserves
+# the per-step word count, the duplicate lint and the `Repro N:` preview lines.
 [[fields]]
 name          = "repro_steps"
 kind          = "string_list"
 label         = "Repro steps"
 item_label    = "Step"
-ado_field     = "Microsoft.VSTS.TCM.ReproSteps"
 required      = true
-shaper        = "html_ul_li"
 preview_label = "Repro "
 lint          = ["no_duplicate_items"]
 rules = [
   { rule = "non_empty_list", message = "At least one reproduction step is required.", suggestion = "How would someone else reproduce this {label}? List the steps in the order they are performed." },
   { rule = "min_words_each", n = 5, suggestion = "Each step must describe one concrete action in at least 5 words." },
+]
+
+# Expected and actual are optional because plenty of reports state only one of
+# them, and blocking there would spend the retry budget on evidence that will
+# never satisfy it. The shared description prompt already requires the narrative
+# to cover expected-vs-actual, so nothing is lost when these are absent — the
+# composed section is simply skipped.
+[[fields]]
+name          = "expected_behavior"
+kind          = "string_list"
+label         = "Expected behaviour"
+item_label    = "Expectation"
+required      = false
+preview_label = "Expected "
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "min_words_each", n = 4, suggestion = "Each expectation must describe an observable outcome in at least 4 words." },
+]
+
+[[fields]]
+name          = "actual_behavior"
+kind          = "string_list"
+label         = "Actual behaviour"
+item_label    = "Observation"
+required      = false
+preview_label = "Actual "
+lint          = ["no_duplicate_items"]
+rules = [
+  { rule = "min_words_each", n = 4, suggestion = "Each observation must describe what actually happens in at least 4 words." },
+]
+
+# The one field a reader of the Bug form actually sees. Not extracted: it holds
+# no information of its own, it lays the extracted fields out in reading order.
+# `description` brings its own <h3>In plain terms</h3>, and by this point has the
+# evidence screenshots appended to it, so it needs no heading here.
+[[fields]]
+name      = "bug_body"
+kind      = "html"
+label     = "Repro steps"
+ado_field = "Microsoft.VSTS.TCM.ReproSteps"
+extract   = false
+lintable  = false
+shaper    = "html_sections"
+compose = [
+  { field = "description" },
+  { field = "repro_steps",       heading = "Steps to reproduce" },
+  { field = "expected_behavior", heading = "Expected" },
+  { field = "actual_behavior",   heading = "Actual" },
 ]
 
 [[fields]]
@@ -65,19 +123,8 @@ shaper        = "html"
 omit_if_empty = true
 rules         = []
 
-# Included but optional, and with the emptiness rule dropped: a defect that is
-# fully described by its repro steps needs no criteria to be actionable.
-[[fields]]
-name          = "acceptance_criteria"
-kind          = "string_list"
-label         = "Acceptance criteria"
-item_label    = "Criterion"
-ado_field     = "Microsoft.VSTS.Common.AcceptanceCriteria"
-required      = false
-shaper        = "html_ul_li"
-preview_label = "AC"
-omit_if_empty = true
-lint          = ["no_duplicate_items"]
-rules = [
-  { rule = "min_words_each", n = 5, suggestion = "Each criterion must describe a testable condition in at least 5 words." },
-]
+# `acceptance_criteria` is deliberately NOT overridden here. A Bug is a PBI whose
+# Description is called Repro Steps; everything else, criteria included, is held
+# to the same bar. Inheriting the shared definition is what gives an empty list a
+# validator error carrying the `{label}`-rendered suggestion, rather than the
+# linter's generic "empty required field" — see common/fields.toml.

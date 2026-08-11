@@ -78,10 +78,28 @@ def test_every_lint_name_is_known(slug: str) -> None:
 
 @pytest.mark.parametrize("slug", TYPES)
 def test_required_extracted_fields_are_persisted(slug: str) -> None:
-    """A field the LLM must produce is pointless unless it reaches ADO."""
-    for spec_field in load_spec(slug).fields:
+    """A field the LLM must produce is pointless unless it reaches ADO.
+
+    Reaching ADO means either owning an ``ado_field`` or being composed into a
+    field that does — a form offering one rich-text control for several concepts
+    is the reason ``compose`` exists.
+    """
+    spec = load_spec(slug)
+    composed = {section.field for f in spec.fields if f.ado_field for section in f.compose}
+    for spec_field in spec.fields:
         if spec_field.required and spec_field.extract:
-            assert spec_field.ado_field, f"{slug}.{spec_field.name} has no ado_field"
+            assert spec_field.ado_field or spec_field.name in composed, (
+                f"{slug}.{spec_field.name} has no ado_field and is composed into nothing"
+            )
+
+
+@pytest.mark.parametrize("slug", TYPES)
+def test_unpersisted_fields_are_composed_into_a_persisted_one(slug: str) -> None:
+    """No extracted field may fall off the edge — the whole point of the bug fix."""
+    spec = load_spec(slug)
+    composed = {section.field for f in spec.fields if f.ado_field for section in f.compose}
+    orphans = [f.name for f in spec.extract_fields() if not f.ado_field and f.name not in composed]
+    assert not orphans, f"{slug}: extracted but never persisted: {orphans}"
 
 
 @pytest.mark.parametrize("slug", TYPES)
@@ -250,6 +268,71 @@ def test_duplicate_field_names_are_rejected() -> None:
     )
     with pytest.raises(ConfigError, match="duplicate field"):
         _validate_spec(spec)
+
+
+def test_compose_from_an_unknown_field_is_rejected() -> None:
+    """A typo'd section name would otherwise vanish silently at create time."""
+    from workitem_agent.witypes import _validate_spec
+
+    spec = WorkItemTypeSpec(
+        slug="demo",
+        ado_name="Demo",
+        label="Demo",
+        fields=[
+            FieldSpec(name="title", kind="string"),
+            FieldSpec(
+                name="body",
+                kind="html",
+                ado_field="X.Body",
+                compose=[{"field": "titel", "heading": "Title"}],
+            ),
+        ],
+        narrative_field="title",
+        title_field="title",
+    )
+    with pytest.raises(ConfigError, match="composes from 'titel'"):
+        _validate_spec(spec)
+
+
+def test_compose_from_itself_is_rejected() -> None:
+    from workitem_agent.witypes import _validate_spec
+
+    spec = WorkItemTypeSpec(
+        slug="demo",
+        ado_name="Demo",
+        label="Demo",
+        fields=[
+            FieldSpec(name="title", kind="string"),
+            FieldSpec(name="body", kind="html", ado_field="X.Body", compose=[{"field": "body"}]),
+        ],
+        narrative_field="title",
+        title_field="title",
+    )
+    with pytest.raises(ConfigError, match="composes from itself"):
+        _validate_spec(spec)
+
+
+def test_value_for_returns_the_plain_value_when_nothing_is_composed() -> None:
+    spec = load_spec("product_backlog_item")
+    field = spec.field("title")
+    assert field is not None
+    assert spec.value_for(field, {"title": "A title"}.get) == "A title"
+
+
+def test_value_for_drops_empty_sections() -> None:
+    spec = load_spec("bug")
+    field = spec.field("bug_body")
+    assert field is not None
+    values: dict[str, object] = {
+        "description": "<p>narrative</p>",
+        "repro_steps": ["Open the thing and look at it"],
+        "expected_behavior": [],
+        "actual_behavior": None,
+    }
+    assert spec.value_for(field, values.get) == [
+        ("", "<p>narrative</p>"),
+        ("Steps to reproduce", ["Open the thing and look at it"]),
+    ]
 
 
 # ── prompt resolution ─────────────────────────────────────────────────────────

@@ -333,7 +333,8 @@ prompts describe it.
 | `name` | The draft key. Universal names (`title`, `description`, `tags`, `area_path`, `iteration_path`) live as typed attributes on `Draft`; everything else lives in `Draft.extras` |
 | `kind` | `string`, `html`, `string_list` or `int`. Drives the tool-schema type and the coercion applied to the model's answer |
 | `label`, `item_label` | User-facing names for the field and for one element of a list field (`Acceptance criteria` / `Criterion`), used in validation messages |
-| `ado_field` | ADO reference name. Empty means the field is not persisted directly |
+| `ado_field` | ADO reference name. Empty means the field is not persisted directly — it must then be named by some other field's `compose` |
+| `compose` | Other fields whose values make up this one, as `{ field, heading }` sections in render order. Empty when the field carries its own value. See §10.5 |
 | `required` | Whether the extractor's tool schema demands it, and whether the linter flags it empty. **Not** what produces the "is empty" validation message — see the note below |
 | `extract` | Whether the field appears in the extractor's tool schema at all. `false` for config-sourced fields like `area_path`, so the model cannot invent a destination |
 | `lintable` | Whether the deny-list rules (§7.1) run over the value |
@@ -402,21 +403,60 @@ configuration and never extracted.
 | `iteration_path` | `System.IterationPath` | yes (config) | string / text | `non_empty_string` |
 | `tags` | `System.Tags` | no | string_list / semicolon_join | `tag_charset(40)` (warn) |
 
-**Bug** (`bug`, label `Bug`) — repro steps replace acceptance criteria as the
-definition of done, so the criteria become optional and the steps required.
+**Bug** (`bug`, label `Bug`) — a PBI whose Description section is called Repro
+Steps. It adds the fields that go into that section and changes nothing else:
+acceptance criteria are required and validated exactly as a PBI's. The criteria
+say when the fix is accepted, the steps say how to see the defect, and both are
+needed.
 
 | Field | ADO field | Required | Kind / shaper | Rules |
 |---|---|---|---|---|
 | `title` | `System.Title` | yes | string / text | as PBI |
 | `description` | `System.Description` | yes | html / html | as PBI |
-| `repro_steps` | `Microsoft.VSTS.TCM.ReproSteps` | yes | string_list / html_ul_li | `non_empty_list`, `min_words_each(5)` |
+| `repro_steps` | — (composed) | yes | string_list | `non_empty_list`, `min_words_each(5)` |
+| `expected_behavior` | — (composed) | no | string_list | `min_words_each(4)` |
+| `actual_behavior` | — (composed) | no | string_list | `min_words_each(4)` |
+| `bug_body` | `Microsoft.VSTS.TCM.ReproSteps` | not extracted | html / html_sections | none; composed from the four fields above |
 | `system_info` | `Microsoft.VSTS.TCM.SystemInfo` | no | html / html | none; omitted when empty |
-| `acceptance_criteria` | `Microsoft.VSTS.Common.AcceptanceCriteria` | no | string_list / html_ul_li | `min_words_each(5)`; omitted when empty |
+| `acceptance_criteria` | `Microsoft.VSTS.Common.AcceptanceCriteria` | yes | string_list / html_ul_li | as PBI: `non_empty_list`, `min_words_each(5)` |
 | `area_path`, `iteration_path`, `tags` | as PBI | | | |
+
+The criteria row is inherited from `common/fields.toml`, not re-declared. That is
+deliberate: emptiness is expressed as a rule, not derived from `required`
+(§6.1), so overriding the field to set `required = true` while dropping
+`non_empty_list` would demote an empty list from a validator error carrying the
+`{label}`-rendered suggestion to the linter's generic `empty_required_field`.
+Inheriting gives a Bug the same message a PBI gets, with "Bug" in it.
+
+The criteria and `expected_behavior` are allowed to say much the same thing.
+They address different readers: Expected describes the defect as observed,
+the criteria describe what must hold before the fix is accepted.
 
 Constants: `Microsoft.VSTS.Common.ValueArea = "Business"` and
 `Microsoft.VSTS.Common.Severity = "3 - Medium"` — both `alwaysRequired` on this
 project.
+
+**Why the Bug body is composed.** The project's Bug form has no Description
+control. `System.Description` is still written — it is what the duplicate-detection
+embeddings and the `llm_description_quality` judge read — but a reader never sees
+it, so a Bug reported this way lost its problem statement entirely. The fix is
+not to fold everything into one HTML blob, which would cost `repro_steps` its
+per-step word count, its duplicate lint and its `Repro N:` preview lines. Instead
+each concept stays its own validated field with no `ado_field`, and `bug_body` —
+extracted from nothing, holding no information of its own — lays them out into
+the one control a reader actually sees:
+
+```
+description (brings its own <h3>In plain terms</h3>, plus the attachment <img> tags)
+<h3>Steps to reproduce</h3><ul>…</ul>
+<h3>Expected</h3><ul>…</ul>          ← omitted when the field is empty
+<h3>Actual</h3><ul>…</ul>            ← omitted when the field is empty
+```
+
+Expected and actual are optional: plenty of reports state only one of them, and
+blocking there would spend the retry budget on evidence that will never satisfy
+it. The shared description prompt already requires the narrative to cover
+expected-vs-actual, so nothing is lost when they are absent.
 
 **Feature** (`feature`, label `Feature`) — judged on what / why / for-whom rather
 than expected-vs-actual, via a type-local `description_quality` prompt.
@@ -456,7 +496,10 @@ The whole recipe. No Python is edited.
    `[[fields]]` entries — listing the name in `include` too keeps it in the
    position you chose.
 3. Override a shared field by re-declaring it inline with the same name. This is
-   how Bug makes `acceptance_criteria` optional without touching `common/`.
+   how Feature makes `acceptance_criteria` optional without touching `common/`.
+   Override only what genuinely differs — a re-declaration replaces the shared
+   entry wholesale, so a copy that drops a rule by accident silently changes the
+   error a user sees.
 4. Add `[constants]` for any `alwaysRequired` field the type does not extract.
 5. Create `witypes/<slug>/prompts/type.md` (the framing preamble) and
    `field_<name>.md` for every extracted field with no suitable shared partial.
@@ -899,7 +942,10 @@ The document is built from the spec, in this order:
 
 1. one `/fields/<ado_field>` op per **persisted field**, in the spec's field
    order, with the value passed through the field's **shaper**. A field with
-   `omit_if_empty` and an empty value contributes no op at all;
+   `omit_if_empty` and an empty value contributes no op at all. A field
+   declaring `compose` takes its value from the fields it names instead of from
+   its own draft key, as `(heading, value)` sections with the empty ones
+   dropped — so an entirely empty composition is empty like any other value;
 2. one op per entry in the spec's `constants`;
 3. one `/relations/-` op per entry in the draft's `relations`, with `rel` set to
    the resolved link reference name (alias table in §4.2);
@@ -912,6 +958,7 @@ Shapers are a closed registry, keyed by name from the spec:
 | `text` | string | unchanged |
 | `html` | string | unchanged; ADO stores the markup as given |
 | `html_ul_li` | list of strings | `<ul><li>...</li></ul>` |
+| `html_sections` | `(heading, value)` pairs from `compose` | `<h3>heading</h3>` per section — omitted when the heading is blank — then the value through `html_ul_li` if it is a list, `html` otherwise |
 | `semicolon_join` | list of strings | `a; b; c`, the form `System.Tags` expects |
 | `integer` | string or int | int |
 
@@ -932,15 +979,18 @@ Shapers are a closed registry, keyed by name from the spec:
 ]
 ```
 
-**Bug** — repro steps and system info appear, criteria are absent when the model
-returned none, and the two constants are always written:
+**Bug** — the narrative is written twice: once to `System.Description`, which the
+form does not show but the embeddings and the judge read, and once inside the
+composed `ReproSteps` body, which is what a reader sees. Criteria are written
+unconditionally, as for a PBI, and the two constants are always written:
 
 ```json
 [
   {"op": "add", "path": "/fields/System.Title", "value": "[Elekta-Mosaiq][Startup] ..."},
   {"op": "add", "path": "/fields/System.Description", "value": "<h3>In plain terms</h3>..."},
-  {"op": "add", "path": "/fields/Microsoft.VSTS.TCM.ReproSteps", "value": "<ul><li>Launch the application...</li></ul>"},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.TCM.ReproSteps", "value": "<h3>In plain terms</h3>...<h3>Steps to reproduce</h3><ul><li>Launch the application...</li></ul><h3>Expected</h3><ul>...</ul><h3>Actual</h3><ul>...</ul>"},
   {"op": "add", "path": "/fields/Microsoft.VSTS.TCM.SystemInfo", "value": "<p>Build 2026.1.3, Windows 11</p>"},
+  {"op": "add", "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria", "value": "<ul><li>...</li></ul>"},
   {"op": "add", "path": "/fields/System.AreaPath", "value": "..."},
   {"op": "add", "path": "/fields/System.IterationPath", "value": "..."},
   {"op": "add", "path": "/fields/Microsoft.VSTS.Common.ValueArea", "value": "Business"},

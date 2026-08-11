@@ -1,8 +1,10 @@
 """Bug-specific behaviour, all of it driven by ``witypes/bug/`` data.
 
-Nothing in ``engine/`` or ``ado/workitems.py`` changed to make these pass. That
-is the point of the phase: if a future type needs a code change to work, the
-seam is wrong.
+Almost nothing outside ``witypes/bug/`` makes these pass. The exception is the
+composition capability (``FieldSpec.compose``, the ``html_sections`` shaper, and
+one line in ``ado/workitems.py``), which names no type and exists because an ADO
+form may offer a single rich-text control where the type has several concepts.
+Everything below is still spec data.
 
 The generic conformance and prompt-composition suites already cover Bug via
 their ``available_types()`` parametrisation; this module holds the assertions
@@ -38,6 +40,9 @@ GOOD_STEPS = [
     "Launch the application from the desktop shortcut",
     "Observe the window that appears first on screen",
 ]
+GOOD_EXPECTED = ["The splash screen appears while the application loads"]
+GOOD_ACTUAL = ["The login window appears with no splash screen"]
+GOOD_CRITERIA = ["The splash screen is shown for the whole load"]
 
 
 def _bug_draft(**overrides: Any) -> Draft:
@@ -46,8 +51,10 @@ def _bug_draft(**overrides: Any) -> Draft:
         "title": "[Elekta-Mosaiq] [Startup] Splash screen is not shown on application launch",
         "description": GOOD_DESC,
         "repro_steps": list(GOOD_STEPS),
+        "expected_behavior": list(GOOD_EXPECTED),
+        "actual_behavior": list(GOOD_ACTUAL),
         "system_info": "<p>Build 2026.1.3, Windows 11, Chrome 141</p>",
-        "acceptance_criteria": [],
+        "acceptance_criteria": list(GOOD_CRITERIA),
         "tags": [],
     }
     base.update(overrides)
@@ -66,26 +73,40 @@ def _validate(draft: Draft) -> Any:
         )
 
 
-# ── the acceptance-criteria asymmetry ─────────────────────────────────────────
+# ── criteria are held to the PBI bar ──────────────────────────────────────────
 
 
-def test_lint_bug_with_no_acceptance_criteria_is_ok() -> None:
-    """No exemption list, no negative logic: the Bug spec simply marks the field
-    optional, so the linter's required-field pass skips it."""
+def test_lint_bug_with_no_acceptance_criteria_fails() -> None:
+    """A Bug is a PBI whose Description is called Repro Steps — the criteria are
+    not the thing that differs. No exemption list either way: the Bug spec simply
+    does not override the shared field, so the required-field pass covers it."""
     result = lint(_bug_draft(acceptance_criteria=[]), BUG)
-    assert result.ok, result.findings
-
-
-def test_validate_bug_with_no_acceptance_criteria_is_ok() -> None:
-    result = _validate(_bug_draft(acceptance_criteria=[]))
-    assert result.ok, result.errors
-
-
-def test_a_pbi_with_no_acceptance_criteria_still_fails() -> None:
-    """The counterpart, so the test above is not passing for an accidental reason."""
-    result = lint(make_draft(acceptance_criteria=[]), PBI)
     assert not result.ok
     assert any(f.field == "acceptance_criteria" for f in result.findings)
+
+
+def test_a_bug_and_a_pbi_fail_the_same_way_with_no_criteria() -> None:
+    """One shared definition, so one message — the reason the override was dropped
+    rather than its `required` flag flipped."""
+    bug_fields = {f.field for f in lint(_bug_draft(acceptance_criteria=[]), BUG).findings}
+    pbi_fields = {f.field for f in lint(make_draft(acceptance_criteria=[]), PBI).findings}
+    assert bug_fields == pbi_fields == {"acceptance_criteria"}
+
+
+def test_validate_bug_with_no_acceptance_criteria_names_the_bug_label() -> None:
+    """`{label}` in the shared suggestion is what makes one definition serve both
+    types: the same rule asks "for this Bug" here and "for this PBI" there."""
+    result = _validate(_bug_draft(acceptance_criteria=[]))
+    assert not result.ok
+    error = next(e for e in result.errors if e.field == "acceptance_criteria")
+    assert error.message == "At least one acceptance criterion is required."
+    assert "for this Bug to be considered done" in error.suggestion
+
+
+def test_stated_criteria_are_still_held_to_the_word_count() -> None:
+    result = _validate(_bug_draft(acceptance_criteria=["Works"]))
+    assert not result.ok
+    assert any(e.field == "acceptance_criteria" for e in result.errors)
 
 
 # ── repro steps are what a Bug requires instead ───────────────────────────────
@@ -144,11 +165,41 @@ def test_bug_posts_to_the_bug_endpoint() -> None:
     assert _patch_for(_bug_draft()).path == "_apis/wit/workitems/$Bug"
 
 
-def test_repro_steps_are_written_as_an_html_list() -> None:
+def test_repro_steps_field_carries_the_whole_readable_body() -> None:
+    """The Bug form has no Description control, so everything a reader needs —
+    narrative, steps, expected, actual — is composed into Repro Steps."""
     ops = {op["path"]: op["value"] for op in _patch_for(_bug_draft()).patch}
     value = ops["/fields/Microsoft.VSTS.TCM.ReproSteps"]
-    assert value.startswith("<ul>") and "<li>" in value
+
+    assert value.startswith(GOOD_DESC)  # its own <h3>In plain terms</h3>, no added heading
+    assert "<h3>Steps to reproduce</h3><ul>" in value
     assert all(step in value for step in GOOD_STEPS)
+    assert f"<h3>Expected</h3><ul><li>{GOOD_EXPECTED[0]}</li></ul>" in value
+    assert f"<h3>Actual</h3><ul><li>{GOOD_ACTUAL[0]}</li></ul>" in value
+
+
+def test_the_narrative_is_still_written_to_system_description() -> None:
+    """Invisible on the form, but it is what the embeddings and the quality judge
+    read — the composition into Repro Steps is additional, not a move."""
+    ops = {op["path"]: op["value"] for op in _patch_for(_bug_draft()).patch}
+    assert ops["/fields/System.Description"] == GOOD_DESC
+
+
+def test_absent_expected_and_actual_drop_their_sections_entirely() -> None:
+    """Both are optional; a report that states neither must not grow empty headings."""
+    draft = _bug_draft(expected_behavior=[], actual_behavior=[])
+    ops = {op["path"]: op["value"] for op in _patch_for(draft).patch}
+    value = ops["/fields/Microsoft.VSTS.TCM.ReproSteps"]
+    assert "<h3>Expected</h3>" not in value
+    assert "<h3>Actual</h3>" not in value
+    assert "<h3>Steps to reproduce</h3>" in value
+
+
+def test_repro_steps_is_not_persisted_on_its_own() -> None:
+    """Two ops on the same path would be a silent last-one-wins."""
+    paths = [op["path"] for op in _patch_for(_bug_draft()).patch]
+    assert paths.count("/fields/Microsoft.VSTS.TCM.ReproSteps") == 1
+    assert BUG.field("repro_steps").ado_field == ""  # type: ignore[union-attr]
 
 
 def test_system_info_is_written_when_present_and_omitted_when_not() -> None:
@@ -159,9 +210,15 @@ def test_system_info_is_written_when_present_and_omitted_when_not() -> None:
     assert "/fields/Microsoft.VSTS.TCM.SystemInfo" not in without
 
 
-def test_empty_acceptance_criteria_are_omitted_rather_than_written_empty() -> None:
-    paths = {op["path"] for op in _patch_for(_bug_draft(acceptance_criteria=[])).patch}
-    assert "/fields/Microsoft.VSTS.Common.AcceptanceCriteria" not in paths
+def test_acceptance_criteria_are_always_written_like_a_pbis() -> None:
+    """`omit_if_empty` went away with the override, so the op is unconditional."""
+    ops = {op["path"]: op["value"] for op in _patch_for(_bug_draft()).patch}
+    assert ops["/fields/Microsoft.VSTS.Common.AcceptanceCriteria"] == (
+        f"<ul><li>{GOOD_CRITERIA[0]}</li></ul>"
+    )
+
+    empty = {op["path"]: op["value"] for op in _patch_for(_bug_draft(acceptance_criteria=[])).patch}
+    assert empty["/fields/Microsoft.VSTS.Common.AcceptanceCriteria"] == "<ul></ul>"
 
 
 def test_the_projects_always_required_fields_are_set_explicitly() -> None:
@@ -199,18 +256,34 @@ def test_bug_prompt_asks_for_repro_steps_and_system_info() -> None:
     assert "**system_info**" in prompt
 
 
-def test_bug_prompt_says_acceptance_criteria_are_optional() -> None:
-    """The common partial says criteria define done; for a Bug the repro steps do.
-    The type-local override is how that gets said without touching common/."""
+def test_bug_prompt_asks_for_expected_and_actual_separately() -> None:
+    """Splitting them out of the narrative is what makes them visible on the form."""
     prompt = _bug_prompt()
-    assert "Optional for a Bug" in prompt
-    assert "must be true for this PBI to be considered done" not in prompt
+    assert "**expected_behavior**" in prompt
+    assert "**actual_behavior**" in prompt
 
 
-def test_bug_tool_schema_requires_repro_steps_but_not_criteria() -> None:
+def test_bug_body_is_composed_rather_than_extracted() -> None:
+    """It holds no information of its own, so asking the model for it would be a
+    second chance to paraphrase what the other fields already say."""
+    assert "bug_body" not in build_extract_tool(BUG)["input_schema"]["properties"]
+    assert "**bug_body**" not in _bug_prompt()
+
+
+def test_bug_prompt_requires_criteria_and_points_them_at_the_expected_behaviour() -> None:
+    """The type-local partial exists only for wording: the shared one hard-codes
+    the noun "PBI", and prompt partials get no `{label}` substitution."""
+    prompt = _bug_prompt()
+    assert "Optional for a Bug" not in prompt
+    assert "Minimum 1 item" in prompt
+    assert "Start from `expected_behavior`" in prompt
+    assert "PBI" not in prompt
+
+
+def test_bug_tool_schema_requires_repro_steps_and_criteria() -> None:
     required = build_extract_tool(BUG)["input_schema"]["required"]
     assert "repro_steps" in required
-    assert "acceptance_criteria" not in required
+    assert "acceptance_criteria" in required
     assert "system_info" not in required
 
 
@@ -221,6 +294,9 @@ def test_field_order_drives_both_the_patch_and_the_prompt() -> None:
         "title",
         "description",
         "repro_steps",
+        "expected_behavior",
+        "actual_behavior",
+        "bug_body",
         "system_info",
         "acceptance_criteria",
         "area_path",

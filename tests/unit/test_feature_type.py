@@ -187,5 +187,10 @@ def test_each_type_has_its_own_endpoint_and_required_set() -> None:
         "Feature",
     )
     assert PBI.extract_required_keys() == {"title", "description", "acceptance_criteria"}
-    assert BUG.extract_required_keys() == {"title", "description", "repro_steps"}
+    assert BUG.extract_required_keys() == {
+        "title",
+        "description",
+        "repro_steps",
+        "acceptance_criteria",
+    }
     assert FEATURE.extract_required_keys() == {"title", "description"}

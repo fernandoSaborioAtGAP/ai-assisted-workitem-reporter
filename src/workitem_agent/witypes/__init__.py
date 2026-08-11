@@ -161,6 +161,18 @@ def _validate_spec(spec: WorkItemTypeSpec) -> None:
                 f"{sorted(unknown_lint)}. Available: {sorted(LINT_NAMES)}"
             )
 
+    known = {f.name for f in spec.fields}
+    for spec_field in spec.fields:
+        for section in spec_field.compose:
+            if section.field not in known:
+                raise ConfigError(
+                    f"{spec.slug}: field '{spec_field.name}' composes from "
+                    f"'{section.field}', which the type does not define. "
+                    f"Known fields: {', '.join(names)}"
+                )
+            if section.field == spec_field.name:
+                raise ConfigError(f"{spec.slug}: field '{spec_field.name}' composes from itself")
+
     for attr in ("narrative_field", "title_field"):
         target = getattr(spec, attr)
         if target and spec.field(target) is None:

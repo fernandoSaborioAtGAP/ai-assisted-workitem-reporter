@@ -151,6 +151,19 @@ LINT_NAMES: frozenset[str] = frozenset({"no_duplicate_items"})
 # ── Field spec ────────────────────────────────────────────────────────────────
 
 
+class ComposeSection(BaseModel):
+    """One section of a composed field: which field supplies it, under what heading.
+
+    An empty ``heading`` means the section's value is emitted as-is — used when
+    the source field already carries its own heading markup.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    field: str
+    heading: str = ""
+
+
 class FieldSpec(BaseModel):
     """One field of a work item type: where it lives, how it is checked, shaped, prompted."""
 
@@ -182,6 +195,16 @@ class FieldSpec(BaseModel):
     shaper: str = "text"
     omit_if_empty: bool = False
     """Skip the ADO patch operation entirely when the value is empty."""
+
+    compose: list[ComposeSection] = Field(default_factory=list)
+    """Other fields whose values make up this one, in render order.
+
+    An ADO form sometimes offers a single rich-text control where the type
+    really has several concepts (narrative, steps, expected, actual). Rather
+    than merge them into one unvalidated blob, each keeps its own field — with
+    its own rules and preview — and a non-extracted field with an ``ado_field``
+    composes them at patch time. Empty when the field carries its own value.
+    """
 
     rules: list[RuleSpec] = Field(default_factory=list)
     lint: list[str] = Field(default_factory=list)
@@ -270,6 +293,25 @@ class WorkItemTypeSpec(BaseModel):
     def persisted_fields(self) -> list[FieldSpec]:
         """Fields that map to an ADO field, in patch order."""
         return [f for f in self.fields if f.ado_field]
+
+    def value_for(
+        self, spec_field: FieldSpec, get: Callable[[str], object]
+    ) -> object | list[tuple[str, object]]:
+        """The draft value to shape for ``spec_field``.
+
+        A plain field yields its own value. A composed field yields
+        ``(heading, value)`` pairs in ``compose`` order, with empty sections
+        dropped — so an entirely empty composition is ``[]`` and honours
+        ``omit_if_empty`` like any other field. ``get`` is normally ``Draft.get``.
+        """
+        if not spec_field.compose:
+            return get(spec_field.name)
+        sections: list[tuple[str, object]] = []
+        for section in spec_field.compose:
+            value = get(section.field)
+            if value:
+                sections.append((section.heading, value))
+        return sections
 
     def render(self, text: str) -> str:
         """Substitute ``{label}`` in rule messages and prompts."""

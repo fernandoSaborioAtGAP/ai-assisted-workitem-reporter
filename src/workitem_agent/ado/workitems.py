@@ -88,7 +88,7 @@ async def create_work_item(
     patch_doc: list[dict[str, object]] = []
 
     for spec_field in spec.persisted_fields():
-        value = draft.get(spec_field.name)
+        value = spec.value_for(spec_field, draft.get)
         if spec_field.omit_if_empty and not value:
             continue
         patch_doc.append(
