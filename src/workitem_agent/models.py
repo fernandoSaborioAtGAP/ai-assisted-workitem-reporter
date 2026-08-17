@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
+from workitem_agent.input_parser import _IMAGE_EXTS
 from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 # ── Linter models (DESIGN §7.1) ──────────────────────────────────────────────
@@ -65,6 +67,39 @@ class Relation(BaseModel):
     relation: str = "related"
 
 
+# ── Attachment model (DESIGN §8.2, §10.7) ────────────────────────────────────
+
+
+class Attachment(BaseModel):
+    """An evidence file already uploaded to the ADO attachment store.
+
+    ``url`` is the ADO attachment URL returned by the upload call — not a local
+    path. ``name`` and ``is_image`` are kept alongside it so consumers can render
+    a display name and decide between an inline <img> and a link, without having
+    to re-derive either from the URL. The append path needs both (DESIGN §10.6),
+    which is why a bare URL is no longer enough.
+    """
+
+    name: str
+    url: str
+    is_image: bool = False
+
+    @classmethod
+    def from_url(cls, url: str) -> Attachment:
+        """Recover an Attachment from a bare ADO attachment URL.
+
+        The upload response embeds the original file name in the ``fileName``
+        query parameter, so a draft serialized as a plain list of URLs (the
+        pre-Attachment shape) can still be read back.
+        """
+        query = urllib.parse.urlparse(url).query
+        name = (urllib.parse.parse_qs(query).get("fileName") or [""])[0]
+        if not name:
+            name = urllib.parse.unquote(url.rsplit("/", 1)[-1].split("?", 1)[0])
+        suffix = ("." + name.rsplit(".", 1)[-1]).lower() if "." in name else ""
+        return cls(name=name, url=url, is_image=suffix in _IMAGE_EXTS)
+
+
 # ── Draft model (DESIGN §8.2) ─────────────────────────────────────────────────
 
 
@@ -97,8 +132,16 @@ class Draft(BaseModel):
     iteration_path: str
     tags: list[str] = Field(default_factory=list)
     relations: list[Relation] = Field(default_factory=list)
-    attachments: list[str] = Field(default_factory=list)
+    attachments: list[Attachment] = Field(default_factory=list)
     extras: dict[str, str | int | list[str]] = Field(default_factory=dict)
+
+    @field_validator("attachments", mode="before")
+    @classmethod
+    def _coerce_attachments(cls, value: object) -> object:
+        """Accept the legacy ``list[str]`` of URLs alongside the object form."""
+        if isinstance(value, list):
+            return [Attachment.from_url(v) if isinstance(v, str) else v for v in value]
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -222,6 +265,10 @@ class SubmitResponseAppended(_WorkItemRef):
     status: Literal["duplicate_appended"]
     similarity: float
     comment_added: str
+    attachments_added: int = 0
+    """How many evidence files were linked to the existing item alongside the
+    comment. ``comment_added`` stays plain prose; the HTML body that carries the
+    images lives only in the patch (DESIGN §10.6)."""
 
 
 class SubmitResponseNoAction(_WorkItemRef):

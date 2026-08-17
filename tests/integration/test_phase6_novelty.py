@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -14,6 +16,7 @@ from workitem_agent.engine.dup_detector import DupResult
 from workitem_agent.errors import LLMError
 from workitem_agent.models import (
     AgentConfig,
+    Attachment,
     Draft,
     EmbeddingConfig,
     SearchCandidate,
@@ -109,6 +112,126 @@ def test_submit_strong_match_appended(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.pbi_id == STRONG_ID
     assert result.similarity == pytest.approx(0.95)
     assert result.comment_added == "Crash also happens on the dashboard screen."
+
+
+# ── the appended patch body (DESIGN §10.6) ────────────────────────────────────
+
+PNG_URL = f"{ORG}/_apis/wit/attachments/abc-123?fileName=shot.png"
+PDF_URL = f"{ORG}/_apis/wit/attachments/def-456?fileName=trace.pdf"
+
+
+def _append_patch_body(draft: Draft, expect_attachments: int = 0) -> list[dict[str, object]]:
+    """Run submit() through the append branch and return the PATCH body sent."""
+    respx.get(url__regex=r"workitems.*ids=300").mock(
+        return_value=Response(200, json=_EXISTING_PBI_RESPONSE)
+    )
+    route = respx.patch(url__regex=rf"workitems/{STRONG_ID}").mock(
+        return_value=Response(200, json={"id": STRONG_ID})
+    )
+
+    with (
+        patch(
+            "workitem_agent.core.find_duplicates",
+            return_value=DupResult(strong_matches=[_strong_candidate()]),
+        ),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
+        patch(
+            "workitem_agent.core.judge_novelty",
+            return_value=(True, "Crash also happens on the dashboard screen."),
+        ),
+    ):
+        result = submit(draft, config=_make_config(), recorder=_make_recorder())
+
+    assert result.status == "duplicate_appended"
+    # comment_added stays plain prose so terminal output and the run report
+    # remain readable; the HTML lives in the patch body only.
+    assert "<" not in result.comment_added
+    assert result.attachments_added == expect_attachments
+    assert route.call_count == 1
+    return cast(list[dict[str, object]], json.loads(route.calls[0].request.content))
+
+
+@respx.mock
+def test_append_links_attachments_and_embeds_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence is linked to the existing item in the same patch as the comment.
+
+    Without the AttachedFile ops the uploaded blobs stay unreferenced and ADO
+    garbage-collects them, leaving a comment that points at nothing.
+    """
+    monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
+
+    draft = _make_draft(
+        attachments=[
+            Attachment(name="shot.png", url=PNG_URL, is_image=True),
+            Attachment(name="trace.pdf", url=PDF_URL, is_image=False),
+        ]
+    )
+    body = _append_patch_body(draft, expect_attachments=2)
+
+    history = [op for op in body if op["path"] == "/fields/System.History"]
+    assert len(history) == 1
+    assert "Crash also happens on the dashboard screen." in str(history[0]["value"])
+    assert f'<img src="{PNG_URL}"' in str(history[0]["value"])
+    assert f'<a href="{PDF_URL}">trace.pdf</a>' in str(history[0]["value"])
+
+    attached = [op for op in body if op["path"] == "/relations/-"]
+    assert [op["value"]["rel"] for op in attached] == ["AttachedFile", "AttachedFile"]  # type: ignore[index]
+    assert [op["value"]["url"] for op in attached] == [PNG_URL, PDF_URL]  # type: ignore[index]
+
+
+@respx.mock
+def test_append_without_attachments_is_history_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No regression for the common case: one op, no relations."""
+    monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
+
+    body = _append_patch_body(_make_draft())
+
+    assert len(body) == 1
+    assert body[0]["path"] == "/fields/System.History"
+
+
+@respx.mock
+def test_append_judge_never_sees_img_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The <img> alt text is the file name — stripped before the judge reads it.
+
+    This is what stopped the judge writing screenshot names into the comment.
+    """
+    monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
+
+    respx.get(url__regex=r"workitems.*ids=300").mock(
+        return_value=Response(200, json=_EXISTING_PBI_RESPONSE)
+    )
+    respx.patch(url__regex=rf"workitems/{STRONG_ID}").mock(
+        return_value=Response(200, json={"id": STRONG_ID})
+    )
+
+    draft = _make_draft(
+        description=f'<p>App crashes.</p>\n<img src="{PNG_URL}" alt="shot.png" />',
+        attachments=[Attachment(name="shot.png", url=PNG_URL, is_image=True)],
+    )
+
+    with (
+        patch(
+            "workitem_agent.core.find_duplicates",
+            return_value=DupResult(strong_matches=[_strong_candidate()]),
+        ),
+        patch("workitem_agent.core.make_embedding_provider", return_value=None),
+        patch(
+            "workitem_agent.core.judge_novelty", return_value=(True, "New symptom.")
+        ) as mock_judge,
+    ):
+        submit(draft, config=_make_config(), recorder=_make_recorder())
+
+    judged_description = mock_judge.call_args.args[1]["description"]
+    assert "<img" not in judged_description
+    assert "shot.png" not in judged_description
+    # Stripping the tags must not take the narrative with it.
+    assert "<p>App crashes.</p>" in judged_description
+    # The draft itself keeps its tags: that is how the image reaches a reader.
+    assert "<img" in draft.description
 
 
 @respx.mock

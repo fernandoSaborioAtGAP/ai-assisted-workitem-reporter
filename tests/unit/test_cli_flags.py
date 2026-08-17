@@ -17,10 +17,12 @@ from workitem_agent.cli import (
     _cmd_search,
     _overrides_from_args,
     _print_preview,
+    _print_submit_result,
     _process_one,
 )
 from workitem_agent.errors import PbiAgentError
 from workitem_agent.models import (
+    Attachment,
     Draft,
     DraftResponse,
     MissingField,
@@ -200,6 +202,103 @@ def test_process_one_dry_run_preview_lists_attachments(
     err = capsys.readouterr().err
     assert "Attachments:" in err
     assert "screenshot.png" in err
+
+
+# ── _process_one: attachments survive a needs_info round-trip ─────────────────
+
+
+def test_process_one_carries_attachments_across_needs_info(
+    tmp_path: Path,
+    ready_draft: Draft,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uploads happen on the first pass only, so pass 2 must get them handed back.
+
+    Without the hand-back the second draft comes out with an empty attachment
+    list and the evidence is lost on both the create and the append path.
+    """
+    input_dir = tmp_path / "dir-input"
+    input_dir.mkdir()
+    fake_img = input_dir / "screenshot.png"
+    fake_img.write_bytes(b"\x89PNG")
+
+    uploaded = Attachment(
+        name="screenshot.png",
+        url="https://dev.azure.com/testorg/_apis/wit/attachments/abc?fileName=screenshot.png",
+        is_image=True,
+    )
+
+    parsed = _make_parsed_input()
+    parsed.attachment_paths = [fake_img]
+
+    # Pass 1 asks for clarification but already carries the uploaded evidence.
+    needs_info = DraftResponse(
+        status="needs_info",
+        draft=make_draft(attachments=[uploaded]),
+        missing=[MissingField(field="description", reason="too thin", prompt="Say more?")],
+    )
+    second = DraftResponse(status="ready", draft=ready_draft)
+
+    monkeypatch.setattr("builtins.input", lambda _="": "It also happens on the dashboard.")
+
+    with (
+        patch("workitem_agent.cli.parse_input", return_value=parsed),
+        patch("workitem_agent.cli.core.draft", side_effect=[needs_info, second]) as mock_draft,
+        patch("workitem_agent.cli.core.submit") as mock_submit,
+    ):
+        result = _process_one(
+            input_dir,
+            make_config(),
+            MagicMock(),
+            non_interactive=False,
+            dry_run=True,
+            show_preview=False,
+        )
+
+    assert result["outcome"] == "dry-run"
+    mock_submit.assert_not_called()
+    assert mock_draft.call_count == 2
+
+    first_kwargs = mock_draft.call_args_list[0].kwargs
+    assert first_kwargs["attachment_paths"] == [fake_img]
+    assert first_kwargs["preuploaded"] is None
+
+    second_kwargs = mock_draft.call_args_list[1].kwargs
+    # No re-upload: paths are withheld and the already-uploaded objects come back.
+    assert second_kwargs["attachment_paths"] is None
+    assert second_kwargs["preuploaded"] == [uploaded]
+
+
+def test_print_submit_result_reports_attached_evidence(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The appended line tells the user the evidence went with the comment."""
+    _print_submit_result(
+        {
+            "outcome": "appended",
+            "work_item_id": 999,
+            "url": "https://dev.azure.com/x",
+            "type_label": "PBI",
+            "response": {"comment_added": "Extra context added.", "attachments_added": 2},
+        }
+    )
+    out = capsys.readouterr().out
+    assert "Evidence attached: 2 file(s)" in out
+
+
+def test_print_submit_result_omits_the_line_without_attachments(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    _print_submit_result(
+        {
+            "outcome": "appended",
+            "work_item_id": 999,
+            "url": "https://dev.azure.com/x",
+            "type_label": "PBI",
+            "response": {"comment_added": "Extra context added.", "attachments_added": 0},
+        }
+    )
+    assert "Evidence attached" not in capsys.readouterr().out
 
 
 def test_preview_labels_come_from_the_spec(capsys: pytest.CaptureFixture) -> None:

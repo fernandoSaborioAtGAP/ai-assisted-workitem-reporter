@@ -53,7 +53,7 @@ The work item type is always an **explicit caller choice** (`--type bug`, or the
 - Per-type ADO **workflow** is not modelled. State and reason transitions, and the rules governing them, are left to ADO: every item is created in the type's default state and the agent never moves it.
 - Config tunes shipped types; it cannot define new ones or invent rules. The rule vocabulary is a closed union (§6.2) so an unrecognised rule fails when the spec loads rather than halfway through a run.
 - Only one Azure DevOps organization and project per agent invocation. Multi-tenant support is out of scope.
-- No editing of existing PBIs beyond appending to the Discussion section.
+- No editing of an existing work item beyond appending to its Discussion section and linking the new report's attachments (§10.6).
 - No automatic assignment of work items, no priority setting, no sprint placement beyond defaults.
 - No persistent embedding cache. Each duplicate search re-embeds candidates fresh from ADO. Caching is documented in §9.4 as a future enhancement.
 - No OCR of screenshots. Images are attached as-is.
@@ -245,8 +245,8 @@ Example (intended, not yet built): `workitem-report ./issue.md --area-path 'Some
 
 The MCP server exposes three tools (full contracts in §8.1):
 
-- `workitem_draft(input, attachments=[], overrides={})` — parses input, returns either a structured draft or a list of missing fields with prompts.
-- `workitem_submit(draft)` — validates a finalized draft, runs duplicate search, then either creates or updates a PBI. Returns a structured result.
+- `workitem_draft(input, attachments=[], preuploaded=[], overrides={})` — parses input, returns either a structured draft or a list of missing fields with prompts.
+- `workitem_submit(draft)` — validates a finalized draft, runs duplicate search, then either creates a work item or appends to an existing one. Returns a structured result.
 - `workitem_search(query, scope=null)` — standalone duplicate search; returns candidates with similarity scores without committing to any action.
 
 The validation loop is driven by the client (Claude). The server is stateless: every call carries the full draft state.
@@ -640,6 +640,9 @@ All three tools are stateless. The client carries draft state across turns.
 Input:
   input: string | path        # freeform text, or path to file/directory
   attachments: list[path]     # additional files to attach (optional)
+  preuploaded: list[Attachment]  # attachments already uploaded on an earlier turn,
+                              #   handed back from a prior response's draft.attachments
+                              #   so a needs_info round-trip does not re-upload (optional)
   overrides: dict             # per-invocation field overrides (optional) — NOTE: accepted but
                               #   not yet applied by core.draft(); see §4.3 and BACKLOG.md
 
@@ -678,7 +681,10 @@ Output: SearchResponse (see §8.4)
     "iteration_path": "...",
     "relations": [{ "id": 786022, "relation": "parent" }],
     "tags": ["Zero Stubs"],
-    "attachments": ["path1.png", "path2.txt"]
+    "attachments": [
+      { "name": "screenshot.png", "url": "<ado attachment url>", "is_image": true },
+      { "name": "trace.txt", "url": "<ado attachment url>", "is_image": false }
+    ]
   },
   "missing": [
     {
@@ -697,7 +703,9 @@ Output: SearchResponse (see §8.4)
 }
 ```
 
-When `status == "needs_info"`, the client reads `missing[].prompt`, asks the user, then calls `workitem_draft` again with the user's answers folded into `input`. The draft accumulates across turns.
+`attachments[].url` is the ADO attachment URL returned by the upload (§10.7), not a local path — the files are uploaded during `workitem_draft`, and `workitem_submit` only links them. `name` and `is_image` ride along so consumers can render a display name and choose between an inline `<img>` and a link. A bare `list[str]` of URLs is still accepted on input and coerced to this shape, with `name` recovered from the URL's `fileName` query parameter.
+
+When `status == "needs_info"`, the client reads `missing[].prompt`, asks the user, then calls `workitem_draft` again with the user's answers folded into `input`. The draft accumulates across turns. Attachments already uploaded on an earlier turn are carried forward rather than re-uploaded: the CLI does this internally, and an MCP client hands the previous response's `draft.attachments` back as the `preuploaded` argument. Re-passing `attachments` instead would upload the same files a second time and leave the first set of blobs unreferenced.
 
 When `status == "ready"`, the client renders a preview to the user and asks for confirmation before calling `workitem_submit`.
 
@@ -822,18 +830,20 @@ Implementations: `LocalEmbedding`, `VoyageEmbedding`, `OpenAIEmbedding`.
 
 ### 9.3 Novelty judge
 
-When a strong match is found (similarity ≥ 0.85), the novelty judge determines whether the new report adds information not already in the existing PBI. It is an LLM call with this contract:
+When a strong match is found (similarity ≥ 0.85), the novelty judge determines whether the new report adds information not already in the existing work item. It is an LLM call with this contract:
 
 ```
 Input:
-  existing_pbi: { title, description, discussion_thread }
-  new_report:   { title, description }
+  existing_item: { title, description, discussion_thread }
+  new_report:    { title, description }
 
 Output:
   { adds_new_info: bool, new_info_summary: string | null }
 ```
 
-If `adds_new_info == true`, the agent appends `new_info_summary` to the existing PBI's Discussion section (`System.History` field) and returns `duplicate_appended`. Otherwise it returns `duplicate_no_new_info`.
+If `adds_new_info == true`, the agent appends `new_info_summary` to the existing work item's Discussion section (`System.History` field) and returns `duplicate_appended`. Otherwise it returns `duplicate_no_new_info`.
+
+The appended comment carries the new report's evidence with it: images are embedded inline, other files are linked, and every attachment is linked to the work item in the same patch (§10.6). Without that link the uploaded blobs stay unreferenced and ADO garbage-collects them, leaving a comment that points at files which do not exist. For the same reason `new_report.description` is passed to the judge with its `<img>` tags stripped, and the judge is instructed never to name a file — new screenshots still count toward `adds_new_info`, but they are described by what they show, and the attachments themselves are the reference.
 
 ### 9.4 Cross-type matches
 
@@ -1013,17 +1023,23 @@ unconditionally, as for a PBI, and the two constants are always written:
 
 ### 10.6 Append-to-Discussion body
 
+One patch, so the comment and the evidence it refers to land in a single work item revision:
+
 ```json
 [
-  {"op": "add", "path": "/fields/System.History", "value": "Additional info from new report: ..."}
+  {"op": "add", "path": "/fields/System.History", "value": "<p>Additional info from new report: ...</p>\n<img src=\"<attachment_url>\" alt=\"screenshot.png\" />"},
+  {"op": "add", "path": "/relations/-", "value": {"rel": "AttachedFile", "url": "<attachment_url>", "attributes": {"comment": ""}}}
 ]
 ```
+
+The `System.History` value is HTML: the novelty judge's plain-text summary wrapped in `<p>`, followed by an `<img>` per image attachment and an `<a>` link per non-image attachment. One `/relations/-` op follows per attachment — the same op shape used on create (§10.5). The `comment_added` field of `SubmitResponseAppended` returns the plain summary, not this HTML, so terminal output and the run report stay readable; `attachments_added` reports how many files were linked.
 
 ### 10.7 Attachment upload flow
 
 1. `POST {base}/_apis/wit/attachments?fileName=<name>&api-version=7.1` with binary body.
 2. Response includes the attachment URL.
 3. Reference the URL in the description HTML: `<img src="<attachment_url>" />` or as a markdown link.
+4. Link the attachment to the work item with an `AttachedFile` relation — on create (§10.5) or, on the append path, in the same patch as the comment (§10.6). An uploaded attachment that no work item references is garbage-collected by ADO, so this step is what makes the reference in step 3 keep resolving.
 
 ### 10.8 Error handling
 

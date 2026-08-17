@@ -1,6 +1,17 @@
 # Port: attach evidence when appending to a duplicate
 
-**Status:** not started. This is a work order for a Claude session opened on this repo.
+**Status: done.** All five changes landed, plus two decisions taken beyond the work order:
+`mcp_server.workitem_draft` gained a `preuploaded` argument rather than being left with the
+round-trip gap (§3.4 left this open), and `novelty_judge.md` was made type-neutral while it was
+being edited (§4's "adjacent nit"). The frozen prompt fixtures were re-captured as §4 directs —
+recorded in `tests/fixtures/prompts/README.md` under "Deliberate supersedes".
+
+The one thing **not** done: the live check that ADO's `System.History` sanitizer preserves an
+inline `<img>` (§5, "Open question"). Everything else in §5 was verified. If a real append shows
+the images stripped, the fallback is to render links instead — a one-line change in
+`core._build_append_comment`.
+
+Kept as the record of what the defects were and why the fix has the shape it does.
 
 **Origin:** `ai-assisted-pbi-reporter` commit `138feac`, "Attach evidence to the PBI when
 appending to a duplicate". This repo was forked from that one at `48f2805` — the commit

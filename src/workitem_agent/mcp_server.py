@@ -29,7 +29,7 @@ from .config import load_config
 from .core import draft as core_draft
 from .core import search as core_search
 from .core import submit as core_submit
-from .models import AgentConfig, Draft
+from .models import AgentConfig, Attachment, Draft
 from .telemetry import TelemetryRecorder, resolve_telemetry_path
 
 logger = logging.getLogger(__name__)
@@ -71,19 +71,28 @@ async def workitem_draft(
     input: str,
     type: str | None = None,
     attachments: list[str] | None = None,
+    preuploaded: list[dict[str, object] | str] | None = None,
     overrides: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Parse free-form input and extract a structured work item draft.
 
     Returns a DraftResponse (status 'needs_info' or 'ready').
     When status is 'needs_info', read missing[].prompt, collect answers
-    from the user, and call workitem_draft again with the accumulated text.
+    from the user, and call workitem_draft again with the accumulated text —
+    passing the previous response's `draft.attachments` back as `preuploaded`,
+    and *omitting* `attachments` on that second call. Re-passing `attachments`
+    would upload the same files again and orphan the first set of blobs, which
+    ADO garbage-collects.
     When status is 'ready', show the draft to the user for confirmation
     before calling workitem_submit.
 
     `type` selects the work item type to create. Available values come from the
     shipped type specs — currently "product_backlog_item", "bug" and "feature".
     Omit it to use the configured default.
+
+    `attachments` is a list of local file paths to upload. `preuploaded` takes
+    the `{name, url, is_image}` entries from an earlier response's
+    `draft.attachments` (a bare list of ADO attachment URLs is also accepted).
 
     `overrides` replaces configured defaults for this call only. Currently the
     `relations` key is honored — it takes a list of {id, relation} entries, e.g.
@@ -92,6 +101,10 @@ async def workitem_draft(
     """
     config, recorder = _ctx()
     attachment_paths = [Path(a) for a in attachments] if attachments else None
+    carried = [
+        Attachment.from_url(a) if isinstance(a, str) else Attachment.model_validate(a)
+        for a in preuploaded or []
+    ]
     # The explicit parameter wins over the same key in `overrides`: it is the
     # documented way to pick a type, and it is what shows up in the tool schema.
     effective = dict(overrides) if overrides else {}
@@ -101,6 +114,7 @@ async def workitem_draft(
         lambda: core_draft(
             text_content=[input],
             attachment_paths=attachment_paths,
+            preuploaded=carried or None,
             config=config,
             recorder=recorder,
             overrides=effective or None,
@@ -163,10 +177,17 @@ async def pbi_draft(
     input: str,
     type: str | None = None,
     attachments: list[str] | None = None,
+    preuploaded: list[dict[str, object] | str] | None = None,
     overrides: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Deprecated alias for workitem_draft. Prefer workitem_draft."""
-    result = await workitem_draft(input, type=type, attachments=attachments, overrides=overrides)
+    result = await workitem_draft(
+        input,
+        type=type,
+        attachments=attachments,
+        preuploaded=preuploaded,
+        overrides=overrides,
+    )
     return cast(dict[str, object], result)
 
 

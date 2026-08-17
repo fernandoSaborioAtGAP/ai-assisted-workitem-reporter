@@ -145,6 +145,46 @@ async def test_pbi_draft_passes_attachments_and_overrides():
     assert str(paths[0]) == "a.png"
 
 
+async def test_workitem_draft_hands_preuploaded_attachments_back():
+    """A client re-calling after needs_info returns draft.attachments, not paths.
+
+    Re-passing `attachments` would upload the same files again and orphan the
+    first blobs, which ADO garbage-collects.
+    """
+    from workitem_agent.mcp_server import workitem_draft
+
+    url = "https://dev.azure.com/org/_apis/wit/attachments/abc?fileName=shot.png"
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
+        await workitem_draft(
+            "text",
+            preuploaded=[{"name": "shot.png", "url": url, "is_image": True}],
+        )
+
+    carried = mock_draft.call_args.kwargs["preuploaded"]
+    assert mock_draft.call_args.kwargs["attachment_paths"] is None
+    assert [(a.name, a.url, a.is_image) for a in carried] == [("shot.png", url, True)]
+
+
+async def test_workitem_draft_accepts_bare_preuploaded_urls():
+    """The legacy URL-list shape is coerced, so an older client keeps working."""
+    from workitem_agent.mcp_server import workitem_draft
+
+    url = "https://dev.azure.com/org/_apis/wit/attachments/abc?fileName=trace.txt"
+    response = DraftResponse(status="ready", draft=_sample_draft())
+    with (
+        _mock_ctx(),
+        patch("workitem_agent.mcp_server.core_draft", return_value=response) as mock_draft,
+    ):
+        await workitem_draft("text", preuploaded=[url])
+
+    carried = mock_draft.call_args.kwargs["preuploaded"]
+    assert [(a.name, a.is_image) for a in carried] == [("trace.txt", False)]
+
+
 # ── pbi_submit ────────────────────────────────────────────────────────────────
 
 

@@ -31,7 +31,13 @@ from workitem_agent.errors import (
     WorkItemAgentError,
 )
 from workitem_agent.input_parser import parse_input
-from workitem_agent.models import AgentConfig, Draft, Relation, ResolvedTypeConfig
+from workitem_agent.models import (
+    AgentConfig,
+    Attachment,
+    Draft,
+    Relation,
+    ResolvedTypeConfig,
+)
 from workitem_agent.relations import parse_relations_spec
 from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
 from workitem_agent.witypes import available_types
@@ -258,6 +264,9 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"✓ Appended to existing {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
         print(f"  New info added: {resp.get('comment_added', '')}")
+        n_attached = resp.get("attachments_added", 0)
+        if n_attached:
+            print(f"  Evidence attached: {n_attached} file(s)")
     else:  # no-op
         print(f"— No action taken (duplicate of {label} #{item['work_item_id']})")
         print(f"  {item['url']}")
@@ -637,6 +646,11 @@ def _process_one(
 
     accumulated_text: list[str] = parsed.text_content
     pending_attachments: list[Path] | None = parsed.attachment_paths or None
+    # Attachments upload on the first pass only. Every later pass gets them back
+    # via `preuploaded` — without that, a draft that needed clarification would
+    # come back from extraction with an empty attachment list and lose its
+    # evidence on both the create and the append path.
+    uploaded: list[Attachment] = []
     first_pass = True
 
     while True:
@@ -644,6 +658,7 @@ def _process_one(
             draft_response = core.draft(
                 accumulated_text,
                 attachment_paths=pending_attachments if first_pass else None,
+                preuploaded=None if first_pass else uploaded,
                 config=cfg,
                 recorder=recorder,
                 overrides=overrides,
@@ -652,6 +667,9 @@ def _process_one(
             return {**_fail, "error": str(exc)}
         finally:
             first_pass = False
+
+        if draft_response.draft is not None and draft_response.draft.attachments:
+            uploaded = list(draft_response.draft.attachments)
 
         for warning in draft_response.warnings:
             print(f"  Warning ({warning.field}): {warning.message}", file=sys.stderr)

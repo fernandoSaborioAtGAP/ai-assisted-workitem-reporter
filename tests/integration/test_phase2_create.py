@@ -17,6 +17,7 @@ from workitem_agent.cli import _cmd_report
 from workitem_agent.engine.validator import validate
 from workitem_agent.models import (
     AgentConfig,
+    Attachment,
     DescriptionQualityResult,
     Draft,
     Relation,
@@ -174,6 +175,35 @@ async def test_create_work_item_includes_multiple_relation_kinds() -> None:
     assert by_url["123"] == "System.LinkTypes.Hierarchy-Reverse"
     assert by_url["456"] == "System.LinkTypes.Related"
     assert by_url["789"] == "System.LinkTypes.Dependency-Forward"  # raw passthrough
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_create_work_item_links_attachments() -> None:
+    """Uploaded evidence is linked as AttachedFile relations alongside the fields."""
+    captured: dict[str, object] = {}
+
+    async def capture(request: respx.models.Request) -> Response:  # type: ignore[name-defined]
+        captured["body"] = json.loads(request.content)
+        return Response(200, json={"id": 99005, "fields": {}})
+
+    respx.post(url__regex=_PBI_ENDPOINT_RE).mock(side_effect=capture)
+
+    png_url = f"{ORG}/_apis/wit/attachments/abc?fileName=shot.png"
+    pdf_url = f"{ORG}/_apis/wit/attachments/def?fileName=trace.pdf"
+    draft = _make_draft(
+        attachments=[
+            Attachment(name="shot.png", url=png_url, is_image=True),
+            Attachment(name="trace.pdf", url=pdf_url, is_image=False),
+        ]
+    )
+    client = _make_client()
+    await create_work_item(client, draft, PBI_SPEC)
+
+    relations = [op for op in captured["body"] if op["path"] == "/relations/-"]  # type: ignore[index]
+    attached = [op for op in relations if op["value"]["rel"] == "AttachedFile"]
+    assert [op["value"]["url"] for op in attached] == [png_url, pdf_url]
+    assert all(op["value"]["attributes"] == {"comment": ""} for op in attached)
 
 
 # ── validator (existence-only) ────────────────────────────────────────────────

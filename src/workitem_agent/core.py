@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from workitem_agent.errors import IncompleteExtractionError, LLMError, WorkItemA
 from workitem_agent.input_parser import _IMAGE_EXTS
 from workitem_agent.models import (
     AgentConfig,
+    Attachment,
     CrossTypeMatch,
     Draft,
     DraftResponse,
@@ -49,22 +52,51 @@ from workitem_agent.witypes.spec import WorkItemTypeSpec
 logger = logging.getLogger(__name__)
 
 
-def _apply_attachments(
-    draft_obj: Draft,
-    image_attachments: list[tuple[str, str]],
-    all_attachment_urls: list[str],
-) -> None:
-    """Append <img> tags to description and set attachment URLs on the draft.
+def _img_tags(attachments: list[Attachment]) -> str:
+    """Render the image attachments as <img> tags, one per line."""
+    return "\n".join(f'<img src="{a.url}" alt="{a.name}" />' for a in attachments if a.is_image)
+
+
+def _apply_attachments(draft_obj: Draft, attachments: list[Attachment]) -> None:
+    """Append <img> tags to description and set attachments on the draft.
 
     Called after extraction so image embedding is guaranteed regardless of
     what the LLM produced. Mutates draft_obj in place.
     """
-    if image_attachments:
-        img_html = "\n" + "\n".join(
-            f'<img src="{url}" alt="{name}" />' for name, url in image_attachments
-        )
-        draft_obj.description += img_html
-    draft_obj.attachments = list(all_attachment_urls)
+    img_html = _img_tags(attachments)
+    if img_html:
+        draft_obj.description += "\n" + img_html
+    draft_obj.attachments = list(attachments)
+
+
+_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+
+
+def _strip_img_tags(description: str) -> str:
+    """Remove <img> tags from a description.
+
+    The tags carry the attachment file name in `alt`, which is noise to a text
+    model and is exactly what we do not want echoed back into prose. Applied
+    only to what the novelty judge is *given* — the stored description keeps its
+    tags, since that is how the screenshots reach a reader of the created item.
+    """
+    return _IMG_TAG_RE.sub("", description).strip()
+
+
+def _build_append_comment(summary: str, attachments: list[Attachment]) -> str:
+    """Build the System.History body: the judge's prose plus the new evidence.
+
+    Images render inline; anything else becomes a link. Attaching the files is
+    what makes these references resolve — see append_to_discussion.
+    """
+    parts = [f"<p>{html.escape(summary)}</p>"]
+    img_html = _img_tags(attachments)
+    if img_html:
+        parts.append(img_html)
+    parts.extend(
+        f'<p><a href="{a.url}">{html.escape(a.name)}</a></p>' for a in attachments if not a.is_image
+    )
+    return "\n".join(parts)
 
 
 def _format_findings_for_feedback(
@@ -107,6 +139,7 @@ def draft(
     text_content: list[str],
     *,
     attachment_paths: list[Path] | None = None,
+    preuploaded: list[Attachment] | None = None,
     config: AgentConfig,
     recorder: TelemetryRecorder,
     overrides: dict[str, object] | None = None,
@@ -117,6 +150,10 @@ def draft(
     URLs into text_content. Runs up to config.retry.extraction_max_attempts
     total extraction attempts, shared across linter and validator failures.
     See DESIGN §7, §10.7.
+
+    `preuploaded` carries attachments already uploaded by an earlier call — a
+    caller re-running draft() after a `needs_info` round-trip passes them back
+    so the evidence survives onto the new Draft without a second upload.
     """
     # ── Resolve the work item type and its settings (DESIGN §4.3) ───────────
     # One call collapses CLI/MCP overrides, [types.<slug>], the global blocks and
@@ -136,12 +173,10 @@ def draft(
         effective_relations = list(tcfg.relations)
 
     # ── Upload attachments (once, before the retry loop) ─────────────────────
-    # image_attachments: (filename, url) pairs for images that uploaded OK.
-    # all_attachment_urls: every successfully uploaded URL (images + binary).
     # These are applied to draft_obj after extraction (not via the LLM) so the
-    # <img> tags are guaranteed present regardless of LLM output.
-    image_attachments: list[tuple[str, str]] = []
-    all_attachment_urls: list[str] = []
+    # <img> tags are guaranteed present regardless of LLM output. Anything the
+    # caller already uploaded on an earlier pass arrives via `preuploaded`.
+    attachments: list[Attachment] = list(preuploaded or [])
     if attachment_paths:
         pat = os.environ[config.azure_devops.pat_env_var]
         ado_client = AdoClient(config.azure_devops.org_url, config.azure_devops.project, pat)
@@ -149,9 +184,9 @@ def draft(
             ts_att = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
             try:
                 url = asyncio.run(upload_attachment(ado_client, file_path))
-                all_attachment_urls.append(url)
-                if file_path.suffix.lower() in _IMAGE_EXTS:
-                    image_attachments.append((file_path.name, url))
+                is_image = file_path.suffix.lower() in _IMAGE_EXTS
+                attachments.append(Attachment(name=file_path.name, url=url, is_image=is_image))
+                if is_image:
                     # Inject a plain-text note so the LLM knows an image exists.
                     # The actual <img> tag is appended to the description in Python
                     # after extraction — not left to the LLM to produce.
@@ -289,7 +324,7 @@ def draft(
             last_val_errors = []
             if attempt < max_attempts:
                 continue
-            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+            _apply_attachments(draft_obj, attachments)
             return DraftResponse(
                 status="needs_info",
                 draft=draft_obj,
@@ -320,7 +355,7 @@ def draft(
             last_val_errors = val_result.errors
             if attempt < max_attempts:
                 continue
-            _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+            _apply_attachments(draft_obj, attachments)
             return DraftResponse(
                 status="needs_info",
                 draft=draft_obj,
@@ -336,7 +371,7 @@ def draft(
             )
 
         # ── All checks passed ─────────────────────────────────────────────────
-        _apply_attachments(draft_obj, image_attachments, all_attachment_urls)
+        _apply_attachments(draft_obj, attachments)
         return DraftResponse(status="ready", draft=draft_obj, warnings=val_result.warnings)
 
     # Should never reach here, but satisfies the type checker
@@ -390,9 +425,11 @@ def submit(
         try:
             existing_items = asyncio.run(fetch_work_items(client, [top.id]))
             existing_item: dict[str, object] = existing_items[0] if existing_items else {}
+            # Strip the <img> tags before judging: their alt text is the raw
+            # file name, and the judge used to echo it into the comment.
             new_report: dict[str, object] = {
                 "title": draft_obj.title,
-                "description": draft_obj.description,
+                "description": _strip_img_tags(draft_obj.description),
             }
             api_key = os.environ[config.llm.api_key_env_var]
 
@@ -407,7 +444,8 @@ def submit(
             ts_end = datetime.now(tz=UTC).isoformat(timespec="milliseconds")
 
             if adds_new_info and summary:
-                asyncio.run(append_to_discussion(client, top.id, summary))
+                comment = _build_append_comment(summary, draft_obj.attachments)
+                asyncio.run(append_to_discussion(client, top.id, comment, draft_obj.attachments))
                 recorder.record(
                     "append", outcome="ok", ts_start=ts_start, ts_end=ts_end, ado_status=200
                 )
@@ -418,6 +456,7 @@ def submit(
                     url=top.url,
                     similarity=top.similarity,
                     comment_added=summary,
+                    attachments_added=len(draft_obj.attachments),
                 )
             else:
                 recorder.record("no_action", outcome="ok", ts_start=ts_start, ts_end=ts_end)

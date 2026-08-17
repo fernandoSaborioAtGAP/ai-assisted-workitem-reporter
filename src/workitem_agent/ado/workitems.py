@@ -13,8 +13,21 @@ from workitem_agent.relations import resolve_relation_type
 
 if TYPE_CHECKING:
     from workitem_agent.ado.client import AdoClient
-    from workitem_agent.models import Draft, Relation
+    from workitem_agent.models import Attachment, Draft, Relation
     from workitem_agent.witypes.spec import WorkItemTypeSpec
+
+
+def _attached_file_op(url: str) -> dict[str, object]:
+    """Patch op linking an already-uploaded attachment to a work item."""
+    return {
+        "op": "add",
+        "path": "/relations/-",
+        "value": {
+            "rel": "AttachedFile",
+            "url": url,
+            "attributes": {"comment": ""},
+        },
+    }
 
 
 async def fetch_work_items(
@@ -116,18 +129,8 @@ async def create_work_item(
             }
         )
 
-    for att_url in draft.attachments:
-        patch_doc.append(
-            {
-                "op": "add",
-                "path": "/relations/-",
-                "value": {
-                    "rel": "AttachedFile",
-                    "url": att_url,
-                    "attributes": {"comment": ""},
-                },
-            }
-        )
+    for att in draft.attachments:
+        patch_doc.append(_attached_file_op(att.url))
 
     from typing import cast
 
@@ -165,9 +168,20 @@ async def append_to_discussion(
     client: AdoClient,
     work_item_id: int,
     comment: str,
+    attachments: list[Attachment] | None = None,
 ) -> None:
-    """Append a comment to the Discussion (System.History) of a work item."""
-    patch_doc = [{"op": "add", "path": "/fields/System.History", "value": comment}]
+    """Append a comment to the Discussion (System.History) of a work item.
+
+    Any `attachments` are linked to the same work item in the same PATCH, so the
+    comment and the evidence it refers to land in one revision. Without this the
+    blobs stay unreferenced and ADO garbage-collects them, leaving the comment
+    pointing at files that do not exist (DESIGN §10.6).
+    """
+    patch_doc: list[dict[str, object]] = [
+        {"op": "add", "path": "/fields/System.History", "value": comment}
+    ]
+    for att in attachments or []:
+        patch_doc.append(_attached_file_op(att.url))
     await client.patch(f"_apis/wit/workitems/{work_item_id}", patch_doc)
 
 
