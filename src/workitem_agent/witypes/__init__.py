@@ -33,8 +33,10 @@ _PROMPT_DIR = "prompts"
 
 __all__ = [
     "available_types",
+    "canonical_type",
     "load_spec",
     "resolve_prompt",
+    "type_aliases",
 ]
 
 
@@ -48,6 +50,49 @@ def available_types() -> list[str]:
         for p in _DIR.iterdir()
         if p.is_dir() and p.name != "common" and (p / _SPEC_FILE).is_file()
     )
+
+
+@cache
+def type_aliases() -> dict[str, str]:
+    """Lowercased short names accepted in place of a slug, mapped to their slug.
+
+    Each type's ``label`` doubles as its alias, so ``--type PBI`` works without
+    the registry knowing any type by name. A canonical slug always wins: an alias
+    is skipped when it collides with a slug or with an already-claimed alias.
+    """
+    slugs = available_types()
+    reserved = {slug.lower() for slug in slugs}
+    out: dict[str, str] = {}
+    for slug in slugs:
+        try:
+            label = _load_spec(slug).label
+        except ConfigError:
+            continue  # a broken spec reports itself when that type is used
+        alias = label.strip().lower()
+        if not alias or alias in reserved or alias in out:
+            continue
+        out[alias] = slug
+    return out
+
+
+def canonical_type(value: str) -> str:
+    """Resolve a user-supplied type name to its slug, case-insensitively.
+
+    Accepts a slug in any casing or a type's ``label`` (``PBI``). An unrecognised
+    value comes back unchanged so the caller reports it — argparse and
+    ``load_spec`` already say the right thing about an unknown type.
+    """
+    cleaned = value.strip()
+    if not cleaned:
+        return value
+    slugs = available_types()
+    if cleaned in slugs:
+        return cleaned
+    lowered = cleaned.lower()
+    by_slug = {slug.lower(): slug for slug in slugs}
+    if lowered in by_slug:
+        return by_slug[lowered]
+    return type_aliases().get(lowered, cleaned)
 
 
 # ── loading ───────────────────────────────────────────────────────────────────
@@ -76,14 +121,19 @@ def _common_fields() -> dict[str, FieldSpec]:
     return out
 
 
-@cache
 def load_spec(slug: str) -> WorkItemTypeSpec:
-    """Load and fully resolve one type spec.
+    """Load and fully resolve one type spec, by slug or by its short label.
 
     Raises ConfigError for an unknown slug, malformed TOML, an unknown rule or
     lint name, or an ``include`` naming a field that ``common/fields.toml`` does
     not define.
     """
+    return _load_spec(canonical_type(slug))
+
+
+@cache
+def _load_spec(slug: str) -> WorkItemTypeSpec:
+    """Cached loader keyed on the canonical slug, so aliases share one object."""
     path = _DIR / slug / _SPEC_FILE
     if not path.is_file():
         known = ", ".join(available_types()) or "(none)"

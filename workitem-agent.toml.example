@@ -9,6 +9,8 @@ pat_env_var    = "ADO_PAT"                     # name of env var holding the PAT
 
 [defaults]
 # Work item type created when neither --type nor an MCP `type` argument is given.
+# A type's short label works here and on --type, case-insensitively ("PBI"), but
+# [types.<slug>] tables are always keyed on the canonical slug.
 # Run `workitem-report --check --type <slug>` to verify a type against your project.
 work_item_type = "product_backlog_item"
 

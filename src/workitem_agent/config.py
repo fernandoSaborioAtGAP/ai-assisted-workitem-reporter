@@ -29,7 +29,7 @@ from workitem_agent.models import (
     TitleOverride,
     TypeOverrideConfig,
 )
-from workitem_agent.witypes import available_types, load_spec
+from workitem_agent.witypes import available_types, canonical_type, load_spec
 from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 logger = logging.getLogger(__name__)
@@ -103,12 +103,16 @@ def _parse(raw: dict[str, object], path: Path) -> AgentConfig:
 
 
 def resolve_slug(config: AgentConfig, overrides: Mapping[str, object] | None = None) -> str:
-    """Pick the work item type for this run: caller's choice, else the configured default."""
+    """Pick the work item type for this run: caller's choice, else the configured default.
+
+    Either may be a short form (``PBI``) or differently cased; the slug comes back
+    canonical so ``[types.<slug>]`` lookups and messages use one spelling.
+    """
     if overrides is not None:
         requested = overrides.get("work_item_type")
         if requested is not None:
-            return str(requested)
-    return config.defaults.work_item_type
+            return canonical_type(str(requested))
+    return canonical_type(config.defaults.work_item_type)
 
 
 def resolve_type(
@@ -128,7 +132,7 @@ def resolve_type(
 
     Raises ConfigError for an unknown or disabled type.
     """
-    slug = slug or resolve_slug(config, overrides)
+    slug = canonical_type(slug) if slug else resolve_slug(config, overrides)
     spec = load_spec(slug)  # raises ConfigError listing the known types
 
     per_type = config.types.get(slug, TypeOverrideConfig())

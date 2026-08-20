@@ -661,6 +661,30 @@ def test_unknown_type_is_rejected_by_argparse(capsys: pytest.CaptureFixture[str]
     assert "invalid choice: 'no_such_type'" in capsys.readouterr().err
 
 
+def test_type_flag_accepts_a_short_label() -> None:
+    """argparse applies `type` before `choices`, so PBI is a slug by validation time."""
+    args = _build_parser().parse_args(["--type", "PBI", "issue.md"])
+    assert args.work_item_type == "product_backlog_item"
+
+
+def test_type_flag_is_case_insensitive() -> None:
+    parser = _build_parser()
+    assert parser.parse_args(["--type", "Bug", "issue.md"]).work_item_type == "bug"
+    assert (
+        parser.parse_args(["--type", "PRODUCT_BACKLOG_ITEM", "issue.md"]).work_item_type
+        == "product_backlog_item"
+    )
+
+
+def test_type_help_advertises_the_short_forms() -> None:
+    from workitem_agent.witypes import type_aliases
+
+    action = next(a for a in _build_parser()._actions if a.dest == "work_item_type")
+    for alias, slug in type_aliases().items():
+        assert alias in (action.help or "")
+        assert slug in (action.help or "")
+
+
 def test_process_one_forwards_overrides_to_draft(
     tmp_path: Path,
     ready_response: DraftResponse,

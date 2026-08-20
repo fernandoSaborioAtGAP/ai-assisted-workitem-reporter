@@ -15,7 +15,13 @@ from pydantic import ValidationError
 from workitem_agent.engine.rules import RULE_FNS
 from workitem_agent.engine.shapers import SHAPERS
 from workitem_agent.errors import ConfigError
-from workitem_agent.witypes import available_types, load_spec, resolve_prompt
+from workitem_agent.witypes import (
+    available_types,
+    canonical_type,
+    load_spec,
+    resolve_prompt,
+    type_aliases,
+)
 from workitem_agent.witypes.spec import LINT_NAMES, RULE_NAMES, FieldSpec, WorkItemTypeSpec
 
 TYPES = available_types()
@@ -43,6 +49,45 @@ def test_unknown_slug_raises_config_error_listing_known_types() -> None:
 
 def test_load_spec_is_cached() -> None:
     assert load_spec("product_backlog_item") is load_spec("product_backlog_item")
+
+
+# ── short forms (aliases) ─────────────────────────────────────────────────────
+
+
+def test_every_alias_comes_from_a_spec_label() -> None:
+    """Aliases are data, not a table code has to maintain."""
+    for alias, slug in type_aliases().items():
+        assert slug in available_types()
+        assert load_spec(slug).label.lower() == alias
+
+
+def test_no_alias_shadows_a_slug() -> None:
+    """A canonical slug always wins, so a label can never redirect another type."""
+    slugs = {slug.lower() for slug in available_types()}
+    assert not slugs & set(type_aliases())
+
+
+def test_the_pbi_label_is_accepted_as_a_type() -> None:
+    assert canonical_type("PBI") == "product_backlog_item"
+    assert canonical_type("pbi") == "product_backlog_item"
+    assert canonical_type("  Pbi  ") == "product_backlog_item"
+
+
+@pytest.mark.parametrize("slug", TYPES)
+def test_a_slug_survives_canonicalisation_in_any_casing(slug: str) -> None:
+    assert canonical_type(slug) == slug
+    assert canonical_type(slug.upper()) == slug
+    assert canonical_type(f"  {slug}  ") == slug
+
+
+def test_an_unknown_type_is_returned_unchanged_for_the_caller_to_report() -> None:
+    """argparse and load_spec already word the error; canonical_type must not eat it."""
+    assert canonical_type("no_such_type") == "no_such_type"
+    assert canonical_type("") == ""
+
+
+def test_an_alias_shares_the_cached_spec_with_its_slug() -> None:
+    assert load_spec("PBI") is load_spec("product_backlog_item")
 
 
 # ── every shipped spec ────────────────────────────────────────────────────────

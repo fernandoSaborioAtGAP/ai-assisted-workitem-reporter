@@ -41,7 +41,7 @@ from workitem_agent.models import (
 )
 from workitem_agent.relations import parse_relations_spec
 from workitem_agent.telemetry import TelemetryRecorder, resolve_telemetry_path
-from workitem_agent.witypes import available_types
+from workitem_agent.witypes import available_types, canonical_type, type_aliases
 from workitem_agent.witypes.spec import WorkItemTypeSpec
 
 
@@ -101,6 +101,16 @@ def _relations_arg(value: str) -> list[Relation]:
         return parse_relations_spec(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _type_help() -> str:
+    """Help text for ``--type``, naming the short forms the registry accepts."""
+    text = f"Work item type to create for this run. One of: {', '.join(available_types())}. "
+    aliases = type_aliases()
+    if aliases:
+        short = ", ".join(f"{alias} = {slug}" for alias, slug in sorted(aliases.items()))
+        text += f"Matching is case-insensitive, and short forms work: {short}. "
+    return text + "Defaults to [defaults].work_item_type in the config."
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -174,13 +184,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--type",
         dest="work_item_type",
         metavar="TYPE",
+        # argparse applies `type` before checking `choices`, so a short form is
+        # already a canonical slug by the time it is validated.
+        type=canonical_type,
         choices=available_types(),
         default=None,
-        help=(
-            "Work item type to create for this run. "
-            f"One of: {', '.join(available_types())}. "
-            "Defaults to [defaults].work_item_type in the config."
-        ),
+        help=_type_help(),
     )
     parser.add_argument(
         "--relations",

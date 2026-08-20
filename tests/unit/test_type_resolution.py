@@ -61,6 +61,33 @@ def test_a_disabled_type_cannot_be_used() -> None:
         resolve_type(config, PBI)
 
 
+# ── short forms resolve to the canonical slug ─────────────────────────────────
+
+
+def test_a_short_form_override_resolves_to_the_canonical_slug() -> None:
+    assert resolve_slug(make_config(), {"work_item_type": "PBI"}) == PBI
+
+
+def test_a_short_form_in_the_config_default_resolves_too() -> None:
+    """A hand-written [defaults].work_item_type bypasses argparse entirely."""
+    config = make_config()
+    config.defaults.work_item_type = "pbi"
+    assert resolve_slug(config) == PBI
+
+
+def test_a_short_form_still_picks_up_the_per_type_table() -> None:
+    """The [types.<slug>] lookup is keyed on the slug, so canonicalising must come first."""
+    config = cfg_with_type(area_path=r"Type\Area")
+    assert resolve_type(config, "PBI").area_path == r"Type\Area"
+    assert resolve_type(config, "PBI").spec.slug == PBI
+
+
+def test_a_disabled_type_is_rejected_under_its_short_form() -> None:
+    config = cfg_with_type(enabled=False)
+    with pytest.raises(ConfigError, match="disabled"):
+        resolve_type(config, "PBI")
+
+
 # ── area_path / iteration_path ────────────────────────────────────────────────
 
 

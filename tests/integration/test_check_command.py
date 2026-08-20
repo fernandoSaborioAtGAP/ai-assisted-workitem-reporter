@@ -191,6 +191,31 @@ def test_check_fails_for_a_type_missing_from_the_project(
     assert "does not exist in this project" in capsys.readouterr().err
 
 
+@respx.mock
+def test_check_accepts_the_short_form_and_reports_the_canonical_slug(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--check --type PBI` must behave exactly like the long slug."""
+    monkeypatch.setenv("ADO_PAT", "valid-pat")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake")
+    respx.get(url__regex=r"classificationnodes/Areas/MyArea").mock(
+        return_value=Response(200, json={"id": 1, "name": "MyArea"})
+    )
+    respx.get(url__regex=r"classificationnodes/Iterations").mock(
+        return_value=Response(200, json={"id": 2, "name": "TestProject"})
+    )
+    _mock_type_fields()
+
+    assert _cmd_check(config_file, "PBI") == 0
+
+    captured = capsys.readouterr()
+    assert "product_backlog_item" in captured.err
+    assert "PBI  ->" not in captured.err  # the slug is what gets echoed, not the alias
+    assert "All checks passed" in captured.err
+
+
 def test_check_rejects_an_unknown_type(
     config_file: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

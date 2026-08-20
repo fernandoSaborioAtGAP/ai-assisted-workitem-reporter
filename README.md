@@ -61,7 +61,7 @@ uv run workitem-report --no-rename ./issues/splash-screen/
 
 ## Adding a work item type
 
-Adding a type is a **data change**, not a code change. Create `src/workitem_agent/witypes/<slug>/spec.toml` naming its ADO type, its fields and their rules, plus the prompt partials it does not inherit from `witypes/common/`. The CLI's `--type` choices, the extractor's tool schema, the validator's rules, the linter's field set and the ADO patch document all follow from the spec.
+Adding a type is a **data change**, not a code change. Create `src/workitem_agent/witypes/<slug>/spec.toml` naming its ADO type, its fields and their rules, plus the prompt partials it does not inherit from `witypes/common/`. The CLI's `--type` choices, the extractor's tool schema, the validator's rules, the linter's field set and the ADO patch document all follow from the spec. The spec's `label` becomes a short form for `--type`, which matches case-insensitively — so `--type PBI` is `--type product_backlog_item`.
 
 Three invariants keep it that way, each enforced by a test in [tests/unit/test_architecture_invariants.py](tests/unit/test_architecture_invariants.py):
 

@@ -88,7 +88,8 @@ async def workitem_draft(
 
     `type` selects the work item type to create. Available values come from the
     shipped type specs — currently "product_backlog_item", "bug" and "feature".
-    Omit it to use the configured default.
+    Matching is case-insensitive and each type's short label works too, so "PBI"
+    means "product_backlog_item". Omit it to use the configured default.
 
     `attachments` is a list of local file paths to upload. `preuploaded` takes
     the `{name, url, is_image}` entries from an earlier response's

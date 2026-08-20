@@ -343,9 +343,9 @@ prompts describe it.
 
 | Key | Meaning |
 |---|---|
-| `slug` | Registry key and `--type` value. Taken from the directory name; the file may not override it |
+| `slug` | Registry key and `--type` value. Taken from the directory name; the file may not override it. `--type` also accepts it in any casing |
 | `ado_name` | The ADO work item type name, e.g. `Product Backlog Item`. Drives the create endpoint (§10.3) |
-| `label` | Short user-facing name (`PBI`, `Bug`) used in messages and prompts. `{label}` renders it inside rule text |
+| `label` | Short user-facing name (`PBI`, `Bug`) used in messages and prompts. `{label}` renders it inside rule text. Doubles as a short form accepted by `--type`, so `--type PBI` selects `product_backlog_item` — a label that collides with another type's slug is simply not registered, since the canonical slug always wins |
 | `include` | Field names pulled from `common/fields.toml`, **in patch order** |
 | `fields` | Fully resolved fields, in patch order. An inline `[[fields]]` entry whose name also appears in `include` overrides it *in place*; an inline-only field is appended |
 | `narrative_field` | The field the LLM quality judge inspects (§7.3). Defaults to `description` |
@@ -418,7 +418,10 @@ testable with no network and no mocks.
 ### 6.3 The shipped types
 
 Fields are listed in patch order. "Config" means the value is supplied by
-configuration and never extracted.
+configuration and never extracted. Each type is selected by its slug or, case-
+insensitively, by its label — `--type PBI` and `--type product_backlog_item` are
+the same run, and the canonical slug is what gets echoed and used as the
+`[types.<slug>]` key.
 
 **Product Backlog Item** (`product_backlog_item`, label `PBI`)
 
