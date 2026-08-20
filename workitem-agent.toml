@@ -52,3 +52,6 @@ infer_tags = false                        # if true, the LLM infers tags from co
 [report]
 enabled = true                            # write a Markdown report file per run (suppress per-run with --no-report)
 dir     = "results"                       # subdirectory of the current working directory to write reports into
+
+[evidence]
+rename_on_success = true                  # rename the evidence dir to "<work item ID> - <name>" after a create or append (suppress per-run with --no-rename)

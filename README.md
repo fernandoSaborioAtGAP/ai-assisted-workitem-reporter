@@ -52,6 +52,9 @@ uv run workitem-report --batch --type bug ./issues/
 
 # Look for existing work items, across every configured type. Read-only.
 uv run workitem-report --search "splash screen missing on startup"
+
+# Keep the evidence folder's name as-is (default: rename it to "<ID> - <name>")
+uv run workitem-report --no-rename ./issues/splash-screen/
 ```
 
 `--json` emits machine-readable output on stdout for scripting; all logs and prompts go to stderr.

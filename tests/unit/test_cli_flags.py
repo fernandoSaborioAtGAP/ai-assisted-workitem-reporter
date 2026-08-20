@@ -19,6 +19,7 @@ from workitem_agent.cli import (
     _print_preview,
     _print_submit_result,
     _process_one,
+    _row_fields,
 )
 from workitem_agent.errors import PbiAgentError
 from workitem_agent.models import (
@@ -94,6 +95,9 @@ def _make_args(config_file: Path, input_path: Path, **kwargs: object) -> argpars
         "relations": None,
         # Off by default in tests so command runs don't write results/ into the cwd.
         "no_report": True,
+        # On by default in tests so a command run does not rename the dirs a
+        # test built; the rename tests opt in explicitly with no_rename=False.
+        "no_rename": True,
     }
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
@@ -1244,3 +1248,294 @@ def test_search_mutually_exclusive_dry_run(
     mock_search.assert_not_called()
     captured = capsys.readouterr()
     assert "--search cannot be combined" in captured.err
+
+
+# ── Evidence directory rename ─────────────────────────────────────────────────
+
+
+def _make_evidence_dir(tmp_path: Path, name: str = "evidence") -> Path:
+    d = tmp_path / name
+    d.mkdir()
+    (d / "description.md").write_text("The login page crashes.", encoding="utf-8")
+    return d
+
+
+def _run_with_submit(
+    input_path: Path,
+    draft_response: DraftResponse,
+    submit_response: object,
+    *,
+    rename: bool,
+    dry_run: bool = False,
+) -> dict:
+    cfg = make_config()
+    with (
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=draft_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_response),
+    ):
+        return _process_one(
+            input_path,
+            cfg,
+            MagicMock(),
+            non_interactive=True,
+            dry_run=dry_run,
+            show_preview=False,
+            rename_evidence_dir=rename,
+        )
+
+
+def test_no_rename_flag_defaults_to_false() -> None:
+    assert _build_parser().parse_args(["issue.md"]).no_rename is False
+
+
+def test_no_rename_flag_sets_true() -> None:
+    assert _build_parser().parse_args(["--no-rename", "issue.md"]).no_rename is True
+
+
+def test_process_one_renames_on_created(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    evidence = _make_evidence_dir(tmp_path)
+
+    result = _run_with_submit(evidence, ready_response, submit_created, rename=True)
+
+    assert result["outcome"] == "created"
+    assert result["renamed_to"] is not None
+    assert Path(result["renamed_to"]).name == "12345 - evidence"
+    assert (tmp_path / "12345 - evidence").is_dir()
+    assert not evidence.exists()
+    # `path` still answers "what was I asked to process?"
+    assert Path(result["path"]).name == "evidence"
+
+
+def test_process_one_renames_on_appended(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    evidence = _make_evidence_dir(tmp_path)
+    appended = SubmitResponseAppended(
+        status="duplicate_appended",
+        work_item_type="product_backlog_item",
+        work_item_id=999,
+        url="https://dev.azure.com/x",
+        similarity=0.9,
+        comment_added="Extra context added.",
+    )
+
+    result = _run_with_submit(evidence, ready_response, appended, rename=True)
+
+    assert result["outcome"] == "appended"
+    assert (tmp_path / "999 - evidence").is_dir()
+
+
+def test_process_one_does_not_rename_on_no_op(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+) -> None:
+    """A no-op reports a pre-existing item this run did not write to."""
+    evidence = _make_evidence_dir(tmp_path)
+    no_op = SubmitResponseNoAction(
+        status="duplicate_no_new_info",
+        work_item_type="product_backlog_item",
+        work_item_id=777,
+        url="https://dev.azure.com/x",
+        similarity=0.95,
+        reason="Existing PBI covers this exactly.",
+    )
+
+    result = _run_with_submit(evidence, ready_response, no_op, rename=True)
+
+    assert result["outcome"] == "no-op"
+    assert result["renamed_to"] is None
+    assert evidence.is_dir()
+    assert not (tmp_path / "777 - evidence").exists()
+
+
+def test_process_one_does_not_rename_on_dry_run(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    evidence = _make_evidence_dir(tmp_path)
+
+    result = _run_with_submit(evidence, ready_response, submit_created, rename=True, dry_run=True)
+
+    assert result["outcome"] == "dry-run"
+    assert result["renamed_to"] is None
+    assert evidence.is_dir()
+
+
+def test_process_one_does_not_rename_on_failure(tmp_path: Path) -> None:
+    evidence = _make_evidence_dir(tmp_path)
+    cfg = make_config()
+
+    with (
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", side_effect=PbiAgentError("extraction failed")),
+    ):
+        result = _process_one(
+            evidence,
+            cfg,
+            MagicMock(),
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+            rename_evidence_dir=True,
+        )
+
+    assert result["outcome"] == "failed"
+    assert result["renamed_to"] is None
+    assert evidence.is_dir()
+
+
+def test_process_one_leaves_the_dir_alone_when_disabled(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+) -> None:
+    evidence = _make_evidence_dir(tmp_path)
+
+    result = _run_with_submit(evidence, ready_response, submit_created, rename=False)
+
+    assert result["outcome"] == "created"
+    assert result["renamed_to"] is None
+    assert evidence.is_dir()
+
+
+def test_process_one_does_not_rename_a_file_input(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A single-file input is the ordinary case: no rename, and nothing said about it."""
+    input_file = tmp_path / "issue.md"
+    input_file.write_text("bug description", encoding="utf-8")
+
+    result = _run_with_submit(input_file, ready_response, submit_created, rename=True)
+
+    assert result["renamed_to"] is None
+    assert input_file.exists()
+    assert "renamed" not in capsys.readouterr().err.lower()
+
+
+def test_process_one_reports_a_skipped_rename(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A collision is reported on stderr and leaves both folders intact."""
+    evidence = _make_evidence_dir(tmp_path)
+    (tmp_path / "12345 - evidence").mkdir()
+
+    result = _run_with_submit(evidence, ready_response, submit_created, rename=True)
+
+    assert result["outcome"] == "created"
+    assert result["renamed_to"] is None
+    assert evidence.is_dir()
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_process_one_survives_an_unexpected_rename_error(
+    tmp_path: Path,
+    ready_response: DraftResponse,
+    submit_created: SubmitResponseCreated,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Best effort: nothing a rename can do may fail a run that created a work item."""
+    evidence = _make_evidence_dir(tmp_path)
+    cfg = make_config()
+
+    with (
+        patch("workitem_agent.cli.parse_input", return_value=_make_parsed_input()),
+        patch("workitem_agent.cli.core.draft", return_value=ready_response),
+        patch("workitem_agent.cli.core.submit", return_value=submit_created),
+        patch(
+            "workitem_agent.cli.evidence_dir.rename_for_work_item",
+            side_effect=RuntimeError("boom"),
+        ),
+    ):
+        result = _process_one(
+            evidence,
+            cfg,
+            MagicMock(),
+            non_interactive=True,
+            dry_run=False,
+            show_preview=False,
+            rename_evidence_dir=True,
+        )
+
+    assert result["outcome"] == "created"
+    assert result["work_item_id"] == 12345
+    assert result["renamed_to"] is None
+    assert "boom" in capsys.readouterr().err
+
+
+def test_row_fields_prefers_the_renamed_name() -> None:
+    fields = _row_fields(
+        {
+            "path": str(Path("/tmp/issues/evidence")),
+            "renamed_to": str(Path("/tmp/issues/800001 - evidence")),
+            "outcome": "created",
+            "work_item_id": 800001,
+            "type_label": "PBI",
+            "url": "https://dev.azure.com/x",
+            "error": None,
+            "response": {"title": "T"},
+        }
+    )
+
+    assert fields["source"] == "800001 - evidence"
+
+
+def test_row_fields_falls_back_to_path() -> None:
+    fields = _row_fields(
+        {
+            "path": str(Path("/tmp/issues/evidence")),
+            "renamed_to": None,
+            "outcome": "created",
+            "work_item_id": 800001,
+            "type_label": "PBI",
+            "url": "https://dev.azure.com/x",
+            "error": None,
+            "response": {"title": "T"},
+        }
+    )
+
+    assert fields["source"] == "evidence"
+
+
+def test_submit_result_names_the_renamed_folder(capsys: pytest.CaptureFixture[str]) -> None:
+    _print_submit_result(
+        {
+            "outcome": "created",
+            "work_item_id": 800001,
+            "url": "https://dev.azure.com/x",
+            "type_label": "PBI",
+            "renamed_to": str(Path("/tmp/issues/800001 - evidence")),
+            "response": {"title": "T"},
+        }
+    )
+
+    assert "Evidence folder: 800001 - evidence" in capsys.readouterr().out
+
+
+def test_submit_result_omits_the_folder_line_without_a_rename(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The key is absent entirely in hand-built dicts elsewhere — must not raise."""
+    _print_submit_result(
+        {
+            "outcome": "created",
+            "work_item_id": 800001,
+            "url": "https://dev.azure.com/x",
+            "type_label": "PBI",
+            "response": {"title": "T"},
+        }
+    )
+
+    assert "Evidence folder" not in capsys.readouterr().out

@@ -40,6 +40,16 @@ uv run workitem-report --type feature tests/fixtures/feature
 Then confirm in ADO that the Bug shows **Repro Steps**, **System Info**, **Value
 Area** and **Severity**, and the Feature shows **Priority**.
 
+### Post-phase work
+
+The phase plan in §6 is closed. Work delivered after it has its own work order,
+so this table stops being the only record of what shipped:
+
+| Work order | Status |
+|---|---|
+| `docs/PORT-attachment-append-fix.md` — attach evidence when appending to a duplicate | ✅ Done |
+| `docs/WORK-rename-evidence-dir.md` — tag the evidence directory with the work item ID | ✅ Done |
+
 ---
 
 ## 1. How to use this document
@@ -80,6 +90,7 @@ workitem-agent/
 │       ├── errors.py               # exception hierarchy (§9)
 │       ├── core.py                 # public functions: draft(), submit(), search()
 │       ├── input_parser.py         # freeform dir → text + attachments (DESIGN §5.3)
+│       ├── evidence_dir.py         # post-submit '<ID> - <name>' rename (DESIGN §5.3.1)
 │       ├── telemetry.py            # per-invocation JSONL recorder (DESIGN §11.2)
 │       ├── engine/                 # type-blind pipeline. MUST NOT name a work item type.
 │       │   ├── extractor.py        # builds the Anthropic tool schema from a spec

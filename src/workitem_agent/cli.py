@@ -17,6 +17,7 @@ from dotenv import find_dotenv, load_dotenv
 
 import workitem_agent
 import workitem_agent.core as core
+import workitem_agent.evidence_dir as evidence_dir
 from workitem_agent.ado.client import AdoClient
 from workitem_agent.ado.workitems import (
     fetch_type_fields,
@@ -152,6 +153,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not write a Markdown report file to the results directory for this run.",
     )
     parser.add_argument(
+        "--no-rename",
+        dest="no_rename",
+        action="store_true",
+        help=(
+            "Do not rename the evidence directory to '<work item ID> - <name>' "
+            "after a work item is created or appended to."
+        ),
+    )
+    parser.add_argument(
         "--search",
         action="store_true",
         help=(
@@ -245,6 +255,7 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"✓ Created {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
         print(f"  Title: {resp.get('title', '')}")
+        _print_renamed_evidence_folder(item)
         cross = resp.get("cross_type_matches", [])
         if cross:
             print("  Strong match(es) of a different type — reported, never appended to:")
@@ -263,6 +274,7 @@ def _print_submit_result(item: dict[str, Any]) -> None:
     elif outcome == "appended":
         print(f"✓ Appended to existing {label} #{item['work_item_id']}")
         print(f"  {item['url']}")
+        _print_renamed_evidence_folder(item)
         print(f"  New info added: {resp.get('comment_added', '')}")
         n_attached = resp.get("attachments_added", 0)
         if n_attached:
@@ -273,6 +285,17 @@ def _print_submit_result(item: dict[str, Any]) -> None:
         print(f"  Reason: {resp.get('reason', '')}")
 
 
+def _print_renamed_evidence_folder(item: dict[str, Any]) -> None:
+    """Name the evidence folder's new name, when this run renamed it.
+
+    ``.get`` rather than ``[]``: callers elsewhere (and two existing tests) build
+    result dicts by hand without this key.
+    """
+    renamed = item.get("renamed_to")
+    if renamed:
+        print(f"  Evidence folder: {Path(renamed).name}")
+
+
 def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
     """Derive display fields for one result, shared by the terminal table and report file.
 
@@ -280,7 +303,10 @@ def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
              id_display ("#123" | "—"), type_label, title, details.
     """
     outcome = item["outcome"]
-    source = Path(item["path"]).name
+    # The post-rename name when there is one: it is the only version of the name
+    # that still exists on disk, so it is the one that lets a reader go find the
+    # folder this row is about.
+    source = Path(item.get("renamed_to") or item["path"]).name
     work_item_id = item["work_item_id"]
     resp = item["response"] or {}
 
@@ -607,11 +633,17 @@ def _process_one(
     dry_run: bool,
     show_preview: bool = True,
     overrides: dict[str, object] | None = None,
+    rename_evidence_dir: bool = False,
 ) -> dict[str, Any]:
     """Process one input path through draft + optional submit.
 
+    ``rename_evidence_dir`` defaults to False: "on by default" is a CLI default,
+    resolved from the flag and config by the caller. A library-ish helper should
+    not touch the user's disk unless asked.
+
     Returns a result dict:
-        path       — str of input_path
+        path       — str of input_path, as given
+        renamed_to — str | None (evidence dir's new path when this run renamed it)
         outcome    — "created" | "appended" | "no-op" | "dry-run" | "failed"
         work_item_id — int | None
         type_label   — str | None (short label of the created type, e.g. "PBI")
@@ -624,6 +656,7 @@ def _process_one(
     path_str = str(input_path)
     _fail: dict[str, Any] = {
         "path": path_str,
+        "renamed_to": None,
         "outcome": "failed",
         "work_item_id": None,
         "type_label": None,
@@ -715,6 +748,7 @@ def _process_one(
     if dry_run:
         return {
             "path": path_str,
+            "renamed_to": None,
             "outcome": "dry-run",
             "work_item_id": None,
             "type_label": spec.label,
@@ -737,8 +771,29 @@ def _process_one(
     }
     outcome = outcome_map.get(result.status, result.status)
 
+    # Only "created" and "appended" consumed the evidence and own an ID worth
+    # stamping on the folder. "no-op" reports a pre-existing item this run did
+    # not write to; dry-run and every failure returned earlier.
+    renamed_to: str | None = None
+    if rename_evidence_dir and outcome in ("created", "appended") and result.work_item_id:
+        # Best effort, and deliberately swallowing everything: the work item is
+        # already in ADO and cannot be un-created, so no folder rename may turn a
+        # successful run into a failed one. rename_for_work_item handles every
+        # anticipated failure itself; this catch-all is for the unanticipated one.
+        try:
+            attempt = evidence_dir.rename_for_work_item(input_path, result.work_item_id)
+        except Exception as exc:
+            print(f"  Evidence folder not renamed: {exc}", file=sys.stderr)
+        else:
+            if attempt.renamed:
+                renamed_to = str(attempt.path)
+                print(f"  Renamed evidence folder to {attempt.path.name}", file=sys.stderr)
+            elif attempt.note:
+                print(f"  {attempt.note}", file=sys.stderr)
+
     return {
         "path": path_str,
+        "renamed_to": renamed_to,
         "outcome": outcome,
         "work_item_id": result.work_item_id,
         "type_label": spec.label,
@@ -767,6 +822,16 @@ def _overrides_from_args(args: argparse.Namespace) -> dict[str, object] | None:
     return overrides or None
 
 
+def _rename_evidence_dirs(args: argparse.Namespace, cfg: AgentConfig) -> bool:
+    """Whether to rename evidence directories this run. Flag beats config.
+
+    Mirrors --no-report / [report].enabled: the flag can only ever disable, so
+    there is no --rename to re-enable against a config that says false. ``getattr``
+    because callers build Namespaces by hand (see _overrides_from_args).
+    """
+    return cfg.evidence.rename_on_success and not getattr(args, "no_rename", False)
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     """Single-item report. Return exit code."""
     try:
@@ -789,6 +854,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         show_preview=not args.json_output,
         overrides=_overrides_from_args(args),
+        rename_evidence_dir=_rename_evidence_dirs(args, cfg),
     )
 
     report_path = _write_report_file(
@@ -853,6 +919,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         return 1
 
     overrides = _overrides_from_args(args)
+    rename_dirs = _rename_evidence_dirs(args, cfg)
     results: list[dict[str, Any]] = []
     for subdir in subdirs:
         invocation_id = str(uuid.uuid4())
@@ -867,6 +934,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             show_preview=False,
             overrides=overrides,
+            rename_evidence_dir=rename_dirs,
         )
         results.append(item)
 

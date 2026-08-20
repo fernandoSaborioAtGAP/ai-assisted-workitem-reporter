@@ -181,6 +181,13 @@ enabled = true                        # false disables telemetry recording entir
 
 [extraction]
 infer_tags = false                    # if true, the LLM infers tags from input content; false = only explicit tags
+
+[report]
+enabled = true                        # false disables the persisted Markdown report entirely
+dir     = "results"                   # relative to the current working directory
+
+[evidence]
+rename_on_success = true              # rename the evidence directory to "<work item ID> - <name>" after a create or append
 ```
 
 Relation aliases (`relation` field of each `relations` entry) resolve to ADO link type reference names:
@@ -263,6 +270,7 @@ workitem-report --json ./issue.md       # emit raw JSON result for scripting
 workitem-report --search ./notes.md     # find related existing PBIs (no PBI created)
 workitem-report --search ./issue-dir/   # same, from a directory
 workitem-report --search "login 500"    # same, from an inline text query
+workitem-report --no-rename ./issue-folder/     # leave the evidence folder's name alone
 ```
 
 `--search` is a read-only mode: no LLM extraction, no ADO writes. It calls `core.search()` directly, which uses the same WIQL + semantic embedding pipeline as duplicate detection but with a lower similarity floor (0.3 vs 0.65) to surface borderline matches useful for exploration. Output: ranked table of candidates to stdout; `--json` emits `{"status": "search_results", "query": "...", "candidates": [...]}`. Mutually exclusive with `--dry-run`, `--batch`, and `--non-interactive`.
@@ -286,6 +294,26 @@ No required filenames. The parser walks the provided directory recursively and c
 When multiple text files exist, the extractor LLM receives all of them in a single prompt and decides which is the primary narrative and which are supplementary. No `description.md must exist` requirement.
 
 For **batch mode** (`--batch`), every immediate subdirectory is treated as its own PBI input. A flat directory of `.md` files in batch mode means one PBI per file.
+
+#### 5.3.1 Evidence directory tagging
+
+After a work item is created — or evidence is appended to an existing duplicate — the CLI renames
+the evidence *directory* in place to `<work item ID> - <original name>`, so the folder on disk names
+the item it produced and reads as already reported. This applies to single runs and `--batch` alike.
+
+- Only the `created` and `appended` outcomes rename. A `no-op` (duplicate with no new information)
+  reports a pre-existing item this run did not write to; `--dry-run` and every failure leave the
+  folder untouched. A single-*file* input is never renamed.
+- **Idempotent.** A name already beginning with `<digits> - ` is left alone when the ID matches, and
+  has its prefix *replaced* when the ID differs. Prefixes never stack. The match is byte-exact to
+  what the tool writes, so `794654-name` and `794654 – name` are treated as ordinary names.
+- **Best effort.** The rename happens after `core.submit()` returns, by which point the work item
+  exists in ADO and cannot be un-created — so nothing about it may change the run's outcome or exit
+  code. Anything that prevents it prints one line to stderr and the run reports success (§12).
+- The parser itself (§5.3) never writes: it reads every text file eagerly and holds no handles, which
+  is what makes renaming afterwards safe. Nothing reads the evidence directory after submit.
+- On by default; suppressed per run with `--no-rename` or globally with
+  `[evidence].rename_on_success = false`.
 
 ---
 
@@ -1090,11 +1118,13 @@ The Type column carries the spec's `label`. A batch run is single-type today
 report readable when several runs are read side by side, and the Markdown report
 file carries the same columns.
 
-In `--json` batch mode, the output is an array of per-item SubmitResponse objects (or error objects).
+In `--json` batch mode, the output is an array of per-item result objects (or error objects). Each carries both `path` — the evidence path as it was handed to the tool — and `renamed_to`, the path it now has when this run tagged it (§5.3.1), or `null`. Single-item `--json` emits the raw `SubmitResponse`, which has no such key; in both modes the rename itself is announced on stderr.
 
 ### 11.1.1 Persisted report file
 
 In addition to the terminal output, both single and batch runs write a Markdown report to a subdirectory of the current working directory (default `results/`, configurable via `[report].dir`). The file is named `<source>-<timestamp>.md`, where `<source>` is the batch directory name (batch) or the input file name (single), so reports never clobber each other and remain matchable to their run. The report contains a table with columns `Source | Outcome | PBI ID | Title | Details`, where PBI ID is a clickable link to the ADO work item and Details carries the failure reason, no-op reason, or appended-comment summary. The trailing line repeats the `<N> processed — …` summary.
+
+The report *filename* is derived from the input name **as given on the command line**, not from the post-rename directory name (§5.3.1), so a report stays matchable to the invocation that produced it. The `Source` column inside it does show the post-rename name, since that is the folder a reader can go find.
 
 Report writing is on by default. It is suppressed for a single run with `--no-report`, or globally by setting `[report].enabled = false`. Unlike telemetry (§11.2), the report intentionally contains user-facing field values (titles, URLs) and is written into the working directory, not the operator state directory.
 
@@ -1134,6 +1164,10 @@ Storage location, rotation, and the precise schema are specified in the implemen
 - **Embedding model download fails on first run**: Fail loud with explicit fix instructions ("rerun with internet access, or switch to cloud provider in config").
 - **WIQL returns zero candidates**: Skip Stage 2, proceed to create. Not an error.
 - **Novelty judge fails (LLM error)**: Default to *create new* rather than risk overwriting. Log the failure.
+- **Evidence rename target already exists**: Never clobber. The folder keeps its name, stderr says which name was taken, and the work item is unaffected.
+- **Evidence rename fails (folder locked, permission denied, path-length limit)**: Skip and warn on stderr; the exit code does not change. A cosmetic rename must never fail a run that created a work item. The path-length case is refused rather than performed, since Windows validates only the directory's own path and an over-long rename would strand the files inside it past `MAX_PATH`.
+- **Evidence directory already carries an ID prefix**: Same ID → left untouched, silently, so a re-run is a no-op. Different ID → the prefix is replaced, never stacked.
+- **Any unexpected error during the rename**: Swallowed and reported on stderr. See §5.3.1.
 
 ---
 
@@ -1157,6 +1191,9 @@ Key decisions made during design, with rationale:
 | Deterministic output linter before validation | Cheap, high-precision deny-list catches obvious LLM artefacts (placeholders, apologies, prompt leakage) before the more expensive semantic validator runs; re-extraction is cheaper than asking a confused user a confused question |
 | Per-invocation telemetry JSONL alongside user-facing report | Operator-side observability is structurally different from the user's "what happened to my PBI?" report; separating them keeps both clean and lets telemetry stay machine-readable forever |
 | Strict mode always on, no toggle | The whole point of strict validation is to keep low-quality PBIs out of the backlog; a "submit anyway" flag would defeat that on the first impatient afternoon. If the constraint is wrong, fix the rules, don't add an escape hatch |
+| Evidence directory renamed after submit, never before | Nothing reads the directory once `core.submit()` returns, so a rename there is safe; doing it earlier would invalidate the attachment paths still pending upload, and would have to be rolled back on failure |
+| Renaming is best effort and swallows every error | By the time it runs the work item exists in ADO and cannot be un-created; letting a folder rename fail the run would trade a real result for a cosmetic one |
+| `renamed_to` as a separate result key rather than mutating `path` | `path` answers "what was I asked to process?", which is what a caller correlates against its own input list; conflating the two would make the JSON claim it was handed a path that did not exist at the time |
 | Retry budget of 2 attempts (1 initial + 1 retry), shared by linter and validator | Bails fast on persistent extractor confusion; one retry with structured feedback is enough to recover from the LLM's transient mistakes without spending an unbounded amount on a request the user can answer in a sentence |
 | Opus 4.7 for extraction, Sonnet 4.6 for judgment calls | Field extraction from messy multi-file input is the hardest LLM task in this agent and benefits most from the strongest model; description-quality and novelty-judge calls are small structured judgments where Sonnet is more than enough |
 

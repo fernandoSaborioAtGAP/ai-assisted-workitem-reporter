@@ -21,6 +21,7 @@ from workitem_agent.models import (
     Draft,
     DuplicateDetectionConfig,
     EmbeddingConfig,
+    EvidenceConfig,
     ExtractionConfig,
     LlmConfig,
     Relation,
@@ -90,6 +91,7 @@ def make_config(
     telemetry_path: str | None = None,
     report_enabled: bool | None = None,
     report_dir: str | None = None,
+    evidence_rename_on_success: bool | None = None,
 ) -> AgentConfig:
     """Build an ``AgentConfig``. Any sub-config knob left as ``None`` keeps the model default."""
     llm_kwargs = _drop_none(
@@ -101,6 +103,7 @@ def make_config(
     )
     telemetry_kwargs = _drop_none(path=telemetry_path)
     report_kwargs = _drop_none(enabled=report_enabled, dir=report_dir)
+    evidence_kwargs = _drop_none(rename_on_success=evidence_rename_on_success)
     extraction_kwargs = _drop_none(infer_tags=infer_tags)
 
     return AgentConfig(
@@ -122,6 +125,7 @@ def make_config(
         telemetry=TelemetryConfig(enabled=telemetry_enabled, **telemetry_kwargs),
         extraction=ExtractionConfig(**extraction_kwargs),
         report=ReportConfig(**report_kwargs),
+        evidence=EvidenceConfig(**evidence_kwargs),
     )
 
 

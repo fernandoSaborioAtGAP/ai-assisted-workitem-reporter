@@ -381,6 +381,16 @@ class ReportConfig(BaseModel):
     dir: str = "results"  # relative to the current working directory
 
 
+class EvidenceConfig(BaseModel):
+    """What the CLI does to the evidence directory after a successful submit.
+
+    ``rename_on_success`` renames it to '<work item ID> - <original name>'
+    (DESIGN §5.3). False leaves the folder exactly as the user named it.
+    """
+
+    rename_on_success: bool = True
+
+
 # ── Per-type overrides (DESIGN §4.2) ─────────────────────────────────────────
 #
 # Every field is optional with an explicit None sentinel meaning "no opinion,
@@ -477,6 +487,7 @@ class AgentConfig(BaseModel):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
+    evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
     types: dict[str, TypeOverrideConfig] = Field(default_factory=dict)
 
     @field_validator("types")

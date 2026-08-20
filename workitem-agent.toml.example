@@ -79,6 +79,16 @@ extraction_max_attempts = 2               # 1 initial attempt + 1 re-extraction 
 path    = ""                              # empty = default (~/.local/state/workitem-agent/telemetry/YYYY-MM.jsonl)
 enabled = true                            # set to false to disable telemetry recording entirely
 
+[extraction]
+infer_tags = false                        # true lets the LLM infer tags from content; false = explicit tags only
+
+[report]
+enabled = true                            # write a Markdown report file per run (suppress per-run with --no-report)
+dir     = "results"                       # subdirectory of the current working directory to write reports into
+
+[evidence]
+rename_on_success = true                  # rename the evidence dir to "<work item ID> - <name>" after a create or append (suppress per-run with --no-rename)
+
 # ── Per-type overrides ───────────────────────────────────────────────────────
 # Optional. Every table and every key is optional; anything omitted inherits from
 # the global blocks above, then from the type's own spec defaults.

@@ -76,6 +76,24 @@ def test_report_overrides(tmp_path: Path) -> None:
     assert cfg.report.dir == "out/reports"
 
 
+def test_evidence_rename_defaults_on(tmp_path: Path) -> None:
+    """EvidenceConfig.rename_on_success defaults to True when [evidence] is absent."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(_MINIMAL_TOML, encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.evidence.rename_on_success is True
+
+
+def test_evidence_rename_can_be_disabled(tmp_path: Path) -> None:
+    """[evidence] rename_on_success = false turns the directory rename off globally."""
+    cfg_file = tmp_path / "pbi-agent.toml"
+    cfg_file.write_text(
+        _MINIMAL_TOML + "\n[evidence]\nrename_on_success = false\n", encoding="utf-8"
+    )
+    cfg = load_config(cfg_file)
+    assert cfg.evidence.rename_on_success is False
+
+
 def test_extractor_max_tokens_defaults(tmp_path: Path) -> None:
     """LlmConfig.extractor_max_tokens defaults to 16384 when [llm] is absent."""
     cfg_file = tmp_path / "pbi-agent.toml"
