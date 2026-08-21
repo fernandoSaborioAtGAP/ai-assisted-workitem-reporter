@@ -79,13 +79,34 @@ def build_extract_tool(spec: WorkItemTypeSpec) -> ToolParam:
 # ── prompt composition ────────────────────────────────────────────────────────
 
 
-def _subtype_note(require: bool) -> str:
-    if require:
-        return (
-            "- The title must start with a subtype tag in square brackets, "
-            'e.g. "[Zero Stubs]" or "[Performance]", followed by a short description.'
+def _subtype_note(require: bool, examples: list[str]) -> str:
+    """The Context-section line telling the model to open the title with a `[Tag]`.
+
+    The tag is free-form — no rule validates which one the model picks — so this
+    note is the only thing steering the choice, which makes the wording
+    load-bearing in both directions. A lone hardcoded example becomes the tag the
+    model reaches for on anything it cannot place; wording that pushes too hard
+    the other way makes it invent a new tag even when a project tag fits exactly.
+    Hence: categorise from the input, prefer the configured vocabulary when one
+    of it fits, coin a tag only when none does. An empty ``examples`` keeps the
+    first sentence and drops the vocabulary.
+    """
+    if not require:
+        return ""
+    note = (
+        "- The title must start with a subtype tag in square brackets, "
+        "followed by a short description.\n"
+        "- Pick the tag that names THIS issue's category, judged from the input "
+        "itself — not from the shape or length of the evidence."
+    )
+    if examples:
+        rendered = ", ".join(f'"[{example}]"' for example in examples)
+        note += (
+            "\n- Prefer one of the categories this project already uses when it "
+            f"genuinely fits: {rendered}. Coin a different short tag only when "
+            "none of them describes the issue."
         )
-    return ""
+    return note
 
 
 def _tags_note(infer: bool) -> str:
@@ -110,6 +131,7 @@ def compose_extract_prompt(
     area_path: str,
     iteration_path: str,
     require_subtype_tag: bool,
+    subtype_examples: list[str] | None = None,
     infer_tags: bool,
     input_text: str,
     feedback: str | None = None,
@@ -134,7 +156,7 @@ def compose_extract_prompt(
         .replace("{field_rules}", field_rules)
         .replace("{area_path}", area_path)
         .replace("{iteration_path}", iteration_path)
-        .replace("{subtype_note}", _subtype_note(require_subtype_tag))
+        .replace("{subtype_note}", _subtype_note(require_subtype_tag, subtype_examples or []))
         .replace("{tags_note}", _tags_note(infer_tags))
     )
     _assert_no_unresolved_placeholders(prompt, spec)
@@ -236,6 +258,7 @@ def extract(
     iteration_path: str,
     relations: list[Relation] | None = None,
     require_subtype_tag: bool = False,
+    subtype_examples: list[str] | None = None,
     infer_tags: bool = False,
     max_tokens: int = _MAX_TOKENS,
     feedback: str | None = None,
@@ -254,6 +277,7 @@ def extract(
         area_path=area_path,
         iteration_path=iteration_path,
         require_subtype_tag=require_subtype_tag,
+        subtype_examples=subtype_examples,
         infer_tags=infer_tags,
         input_text="\n\n---\n\n".join(text_content),
         feedback=feedback,

@@ -40,6 +40,11 @@ iteration_path = '<iteration\path\here>'
 prepend             = "[<your prepend tag>]"   # always prepended to user-supplied title
 require_subtype_tag = true                     # require a second [Tag] after the prepend
                                                # set to false if your project doesn't use sub-type tags
+# Subtype tags the extractor should prefer when one of them fits. Nothing validates
+# the tag it actually picks, so this only steers it — and it steers hard: a list of
+# one becomes the fallback tag for every input the model cannot place. List the
+# categories your project really uses, or leave the key out to give it no vocabulary.
+# subtype_examples  = ["Bug", "Crash", "UI", "Performance"]
 
 [duplicate_detection]
 strong_match_threshold = 0.85                  # ≥ this → consider appending to the existing item
@@ -105,6 +110,7 @@ rename_on_success = true                  # rename the evidence dir to "<work it
 #
 # [types.product_backlog_item.title]
 # require_subtype_tag = true
+# subtype_examples    = ["Bug", "Crash"]   # a Bug's useful tags are not a Feature's
 #
 # [types.product_backlog_item.duplicate_detection]
 # strong_match_threshold = 0.9        # partial overrides keep the other keys above

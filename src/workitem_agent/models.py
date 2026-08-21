@@ -325,6 +325,16 @@ class TitleConfig(BaseModel):
     prepend: str = ""
     require_subtype_tag: bool = True
 
+    subtype_examples: list[str] = Field(default_factory=list)
+    """Subtype tags the extractor should prefer when one of them fits.
+
+    A preference, not a schema: nothing validates the tag the model actually
+    picks, by design (see DESIGN §7.2), and it may coin its own when none of
+    these describes the issue. Keep the list representative — a list of one
+    becomes the fallback tag for every input the model cannot place. Empty
+    leaves the extractor with no vocabulary at all.
+    """
+
 
 class DuplicateDetectionConfig(BaseModel):
     strong_match_threshold: float = 0.85
@@ -402,6 +412,7 @@ class EvidenceConfig(BaseModel):
 class TitleOverride(BaseModel):
     prepend: str | None = None
     require_subtype_tag: bool | None = None
+    subtype_examples: list[str] | None = None
 
 
 class DuplicateDetectionOverride(BaseModel):

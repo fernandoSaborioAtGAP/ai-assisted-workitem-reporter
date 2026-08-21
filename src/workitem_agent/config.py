@@ -222,9 +222,10 @@ def _resolve_title(
 ) -> TitleConfig:
     """Title knobs, with the spec's own defaults sitting below the global block.
 
-    ``require_subtype_tag`` is the one knob a spec is likely to have an opinion
-    about, so a type can ship "titles of this kind don't need a bracket tag"
-    without every config having to say so.
+    ``require_subtype_tag`` and ``subtype_examples`` are the knobs a spec is
+    likely to have an opinion about, so a type can ship "titles of this kind
+    don't need a bracket tag" — or its own set of sensible tags — without every
+    config having to say so.
     """
     override = per_type.title or TitleOverride()
     return TitleConfig(
@@ -234,6 +235,12 @@ def _resolve_title(
             _explicit(config, "title", "require_subtype_tag"),
             spec.defaults.require_subtype_tag,
             True,
+        ),
+        subtype_examples=_first(
+            override.subtype_examples,
+            _explicit(config, "title", "subtype_examples"),
+            spec.defaults.title_subtype_examples,
+            [],
         ),
     )
 

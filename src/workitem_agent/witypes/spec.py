@@ -243,6 +243,7 @@ class SpecDefaults(BaseModel):
 
     require_subtype_tag: bool | None = None
     title_prepend: str | None = None
+    title_subtype_examples: list[str] | None = None
 
 
 class WorkItemTypeSpec(BaseModel):

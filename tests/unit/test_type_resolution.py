@@ -191,6 +191,35 @@ def test_per_type_setting_beats_an_explicit_global_setting() -> None:
     assert resolve_type(config, PBI).title.require_subtype_tag is True
 
 
+def test_subtype_examples_default_to_none_at_all() -> None:
+    """No spec ships examples, so a silent config must produce a bare prompt.
+
+    Anything else reinstates the fallback tag this knob exists to remove.
+    """
+    config = _config_from_toml_dict()
+    assert resolve_type(config, PBI).title.subtype_examples == []
+
+
+def test_subtype_examples_follow_the_same_precedence_as_prepend() -> None:
+    config = _config_from_toml_dict(title={"subtype_examples": ["Bug", "UI"]})
+    assert resolve_type(config, PBI).title.subtype_examples == ["Bug", "UI"]
+
+    config = _config_from_toml_dict(
+        title={"subtype_examples": ["Bug", "UI"]},
+        types={PBI: {"title": {"subtype_examples": ["Crash"]}}},
+    )
+    assert resolve_type(config, PBI).title.subtype_examples == ["Crash"]
+
+
+def test_an_empty_subtype_examples_list_is_a_real_value_not_an_absence() -> None:
+    """`subtype_examples = []` means "show none", and must not fall through."""
+    config = _config_from_toml_dict(
+        title={"subtype_examples": ["Bug", "UI"]},
+        types={PBI: {"title": {"subtype_examples": []}}},
+    )
+    assert resolve_type(config, PBI).title.subtype_examples == []
+
+
 # ── partial block overrides ───────────────────────────────────────────────────
 
 

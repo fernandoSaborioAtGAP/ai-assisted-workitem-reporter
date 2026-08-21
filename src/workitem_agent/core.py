@@ -235,6 +235,7 @@ def draft(
                 iteration_path=tcfg.iteration_path,
                 relations=effective_relations,
                 require_subtype_tag=tcfg.title.require_subtype_tag,
+                subtype_examples=tcfg.title.subtype_examples,
                 infer_tags=tcfg.extraction.infer_tags,
                 max_tokens=tcfg.llm.extractor_max_tokens,
                 feedback=feedback,

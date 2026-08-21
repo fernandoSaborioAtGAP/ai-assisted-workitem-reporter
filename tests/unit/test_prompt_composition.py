@@ -45,7 +45,7 @@ def _frozen(name: str) -> str:
     return (
         text.replace("{area_path}", AREA)
         .replace("{iteration_path}", ITERATION)
-        .replace("{subtype_note}", _subtype_note(True))
+        .replace("{subtype_note}", _subtype_note(True, []))
         .replace("{tags_note}", _tags_note(False))
         .replace("{findings}", FINDINGS)
         .replace("{input}", INPUT)
@@ -142,6 +142,35 @@ def test_initial_prompt_omits_the_retry_preamble(slug: str):
 def test_subtype_note_is_omitted_when_not_required(slug: str):
     assert "subtype tag in square brackets" not in _compose(slug, require_subtype_tag=False)
     assert "subtype tag in square brackets" in _compose(slug, require_subtype_tag=True)
+
+
+@pytest.mark.parametrize("slug", TYPES)
+def test_subtype_note_ships_no_example_tag_by_default(slug: str):
+    """The regression guard.
+
+    A hardcoded example used to live in `_subtype_note`, and it became the tag
+    the model reached for whenever the input did not obviously fit a category —
+    every long evidence report came out `[Zero Stubs]`. Examples are now opt-in
+    config, so an unconfigured prompt must name none.
+    """
+    prompt = _compose(slug, require_subtype_tag=True)
+    assert "Zero Stubs" not in prompt
+    assert "Prefer one of the categories" not in prompt
+    assert "judged from the input itself" in prompt
+
+
+@pytest.mark.parametrize("slug", TYPES)
+def test_configured_subtype_examples_are_rendered_in_order(slug: str):
+    prompt = _compose(slug, require_subtype_tag=True, subtype_examples=["Crash", "UI"])
+    assert '"[Crash]", "[UI]"' in prompt
+    # A preference, not a closed set: a tag nothing in the list describes is still
+    # allowed, or the vocabulary would silently become a schema the rules don't enforce.
+    assert "Coin a different short tag" in prompt
+    assert "judged from the input itself" in prompt
+
+
+def test_subtype_examples_are_ignored_when_the_tag_is_not_required():
+    assert _subtype_note(False, ["Crash", "UI"]) == ""
 
 
 @pytest.mark.parametrize("slug", TYPES)

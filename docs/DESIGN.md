@@ -155,6 +155,10 @@ relations      = [{ id = 786022, relation = "parent" }]
 [title]
 prepend             = "[Elekta-Mosaiq]"  # always prepended to user-supplied title
 require_subtype_tag = true               # if true, validator requires a second [Tag] after prepend
+# Categories the extractor prefers when one fits. The tag is free-form and never
+# validated, so this list is the only thing steering the choice; omit it to leave
+# the extractor with no vocabulary.
+subtype_examples    = ["Bug", "Crash", "UI", "Visual", "Performance", "Zero Stubs"]
 
 [duplicate_detection]
 strong_match_threshold = 0.85
@@ -352,7 +356,7 @@ prompts describe it.
 | `title_field` | The field carrying the title. Defaults to `title` |
 | `dup_search_types` | ADO type names this type considers its own kind when searching for duplicates (§9) |
 | `constants` | ADO fields written with a fixed value on every create, keyed by reference name (§10.5) |
-| `defaults` | Level-4 config defaults for this type: `require_subtype_tag`, `title_prepend` (§4.3) |
+| `defaults` | Level-4 config defaults for this type: `require_subtype_tag`, `title_prepend`, `title_subtype_examples` (§4.3) |
 
 **`FieldSpec`** — one field:
 
@@ -392,7 +396,7 @@ override the primitive's built-in text and may contain `{label}`.
 | Primitive | Params | Applies to | Checks |
 |---|---|---|---|
 | `length_between` | `min`, `max` | string | Character count is within range |
-| `bracket_subtype_after_prepend` | — | string | After the configured prepend, the title opens with `[Tag]` followed by text. No-op when `require_subtype_tag = false` |
+| `bracket_subtype_after_prepend` | — | string | After the configured prepend, the title opens with `[Tag]` followed by text. Deliberately checks only that *a* tag is present, never which one — the vocabulary is a project convention, not a schema, and `[title].subtype_examples` steers it from the extractor side. No-op when `require_subtype_tag = false` |
 | `min_chars` | `min` | string, html | At least `min` characters |
 | `plain_terms_opener` | — | html | Opens with a plain-language "In plain terms" section (§7.2). Defaults to `severity = "warning"` |
 | `llm_description_quality` | `prompt` | html | Delegates to the LLM judge (§7.3), using the named prompt resolved type-local first |
