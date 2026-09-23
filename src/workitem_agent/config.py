@@ -4,7 +4,9 @@ Lookup order (DESIGN §4.1):
 1. Explicit path passed by the caller
 2. ./workitem-agent.toml in the current working directory
 3. ~/.config/workitem-agent/config.toml
-4-5. The legacy pbi-agent names, so a checkout predating the rename keeps working.
+4. workitem-agent.toml at the root of the tool's own checkout, so the tool runs
+   from any directory without --config (source / editable installs only)
+5-6. The legacy pbi-agent names, so a checkout predating the rename keeps working.
 """
 
 from __future__ import annotations
@@ -35,10 +37,25 @@ from workitem_agent.witypes.spec import WorkItemTypeSpec
 logger = logging.getLogger(__name__)
 
 
+def tool_root() -> Path:
+    """The tool's own checkout root: config.py -> workitem_agent/ -> src/ -> root.
+
+    Only meaningful for a source or editable install; under a wheel install this
+    points into site-packages, where the files looked up here don't exist, so
+    lookups against it are simply skipped.
+    """
+    return Path(__file__).resolve().parents[2]
+
+
+def _tool_config_path() -> Path:
+    return tool_root() / "workitem-agent.toml"
+
+
 def _default_candidates() -> list[Path]:
     return [
         Path.cwd() / "workitem-agent.toml",
         Path.home() / ".config" / "workitem-agent" / "config.toml",
+        _tool_config_path(),
         # Legacy names, tried last so a pre-rename checkout still resolves.
         Path.cwd() / "pbi-agent.toml",
         Path.home() / ".config" / "pbi-agent" / "config.toml",

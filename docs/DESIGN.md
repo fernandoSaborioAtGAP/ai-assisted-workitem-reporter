@@ -130,8 +130,11 @@ The implementation plan specifies the file layout and loader.
 The agent loads configuration from the first file found in this order:
 
 1. Path passed via `--config` CLI flag (or `config_path` MCP argument)
-2. `./pbi-agent.toml` in the current working directory
-3. `~/.config/pbi-agent/config.toml`
+2. `./workitem-agent.toml` in the current working directory
+3. `~/.config/workitem-agent/config.toml`
+4. `workitem-agent.toml` at the root of the tool's own checkout, so the tool can be run
+   from any directory without `--config` (source / editable installs only)
+5. The legacy `./pbi-agent.toml` and `~/.config/pbi-agent/config.toml`
 
 If no file is found and required fields are missing from invocation arguments, the agent fails at startup with a clear error.
 

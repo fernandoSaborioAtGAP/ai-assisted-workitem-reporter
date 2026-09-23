@@ -26,6 +26,8 @@ cp .env.example .env       # fill in ADO_PAT and ANTHROPIC_API_KEY
 
 Edit `workitem-agent.toml` to match your Azure DevOps project (org URL, project name, default area and iteration paths).
 
+You don't have to run the tool from this directory. When the current directory has no `workitem-agent.toml` and `~/.config/workitem-agent/config.toml` doesn't exist, it falls back to the `workitem-agent.toml` and `.env` in this checkout. That works for source and editable installs, e.g. `uv tool install --editable .`. Reports still go to `[report].dir` under the directory you run from; set an absolute path there to keep them in one place.
+
 Verify setup — once per type you intend to create:
 
 ```bash

@@ -24,7 +24,7 @@ from workitem_agent.ado.workitems import (
     validate_area_path,
     validate_iteration_path,
 )
-from workitem_agent.config import load_config, resolve_type
+from workitem_agent.config import load_config, resolve_type, tool_root
 from workitem_agent.errors import (
     AdoAuthError,
     AdoNotFoundError,
@@ -1078,6 +1078,9 @@ def _warn_if_invoked_by_the_old_name() -> None:
 
 def main() -> None:
     load_dotenv(find_dotenv(usecwd=True))  # dev convenience; no-op if no .env found
+    # Then the tool checkout's own .env, so it runs from any directory. load_dotenv
+    # never overrides a variable already set, so the cwd .env and the shell win.
+    load_dotenv(tool_root() / ".env")
     _warn_if_invoked_by_the_old_name()
     parser = _build_parser()
     args = parser.parse_args()

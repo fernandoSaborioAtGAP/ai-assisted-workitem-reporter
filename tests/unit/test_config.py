@@ -27,17 +27,52 @@ def test_load_config_missing_explicit_path_raises_config_error() -> None:
         load_config(Path("/nonexistent/path/to/pbi-agent.toml"))
 
 
-def test_load_config_no_file_in_temp_dir(tmp_path: Path) -> None:
-    """load_config() with no config file in lookup chain raises ConfigError."""
-    import os
+@pytest.fixture
+def isolated_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point cwd, home and the tool checkout at empty dirs under tmp_path.
 
-    original = os.getcwd()
-    try:
-        os.chdir(tmp_path)
-        with pytest.raises(ConfigError, match="No config file found"):
-            load_config()
-    finally:
-        os.chdir(original)
+    Returns the fake tool checkout root, so a test can drop a config there.
+    """
+    cwd, home, tool = tmp_path / "cwd", tmp_path / "home", tmp_path / "tool"
+    for d in (cwd, home, tool):
+        d.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(
+        "workitem_agent.config._tool_config_path", lambda: tool / "workitem-agent.toml"
+    )
+    return tool
+
+
+def test_load_config_no_file_in_temp_dir(isolated_lookup: Path) -> None:
+    """load_config() with no config file in lookup chain raises ConfigError."""
+    with pytest.raises(ConfigError, match="No config file found"):
+        load_config()
+
+
+def test_load_config_falls_back_to_tool_checkout(isolated_lookup: Path) -> None:
+    """With nothing in cwd or home, the tool's own workitem-agent.toml is used."""
+    (isolated_lookup / "workitem-agent.toml").write_text(_MINIMAL_TOML, encoding="utf-8")
+    cfg = load_config()
+    assert cfg.azure_devops.project == "My Project"
+
+
+def test_load_config_cwd_beats_tool_checkout(isolated_lookup: Path) -> None:
+    """A workitem-agent.toml in cwd wins over the tool checkout's."""
+    (isolated_lookup / "workitem-agent.toml").write_text(_MINIMAL_TOML, encoding="utf-8")
+    Path("workitem-agent.toml").write_text(
+        _MINIMAL_TOML.replace("My Project", "Local Project"), encoding="utf-8"
+    )
+    cfg = load_config()
+    assert cfg.azure_devops.project == "Local Project"
+
+
+def test_tool_config_path_is_repo_root() -> None:
+    """_tool_config_path() resolves to the checkout's root workitem-agent.toml."""
+    from workitem_agent.config import _tool_config_path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    assert _tool_config_path() == repo_root / "workitem-agent.toml"
 
 
 def test_extraction_infer_tags_defaults_false(tmp_path: Path) -> None:
